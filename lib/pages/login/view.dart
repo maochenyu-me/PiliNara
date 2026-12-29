@@ -36,6 +36,7 @@ class _LoginPageState extends State<LoginPage> {
   final LoginPageController _loginPageCtr = Get.put(LoginPageController());
   // 二维码生成时间
   bool showPassword = false;
+  bool _isLaunchingOfficialLogin = false;
   GlobalKey globalKey = GlobalKey();
   late bool isPortrait;
   late ThemeData theme;
@@ -94,17 +95,19 @@ class _LoginPageState extends State<LoginPage> {
               icon: const Icon(Icons.save),
               label: const Text('保存至相册'),
             ),
-            if (kDebugMode || PlatformUtils.isMobile)
-              TextButton.icon(
-                onPressed: () => PageUtils.launchURL(
-                  'bilibili://browser?url=${Uri.encodeComponent(_loginPageCtr.codeInfo.value.data.url)}',
-                  mode: LaunchMode.externalNonBrowserApplication,
-                ),
-                icon: const Icon(Icons.open_in_browser_outlined),
-                label: const Text('其他应用打开'),
-              ),
           ],
         ),
+        if (!Platform.isAndroid && (kDebugMode || PlatformUtils.isMobile))
+          Center(
+            child: TextButton.icon(
+              onPressed: () => PageUtils.launchURL(
+                'bilibili://browser?url=${Uri.encodeComponent(_loginPageCtr.codeInfo.value.data.url)}',
+                mode: LaunchMode.externalNonBrowserApplication,
+              ),
+              icon: const Icon(Icons.open_in_browser_outlined),
+              label: const Text('其他应用打开'),
+            ),
+          ),
         RepaintBoundary(
           key: globalKey,
           child: Obx(
@@ -177,6 +180,109 @@ class _LoginPageState extends State<LoginPage> {
         ),
       ],
     );
+  }
+
+  Widget loginByJumpLogin() {
+    return Column(
+      children: [
+        const SizedBox(height: 20),
+        const Text('使用 bilibili 官方 App 跳转登录'),
+        const SizedBox(height: 10),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Text(
+            '需要已安装哔哩哔哩官方 App，授权完成后返回即可自动登录。',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.labelSmall!.copyWith(
+              color: theme.colorScheme.onSurface.withValues(alpha: 0.4),
+            ),
+          ),
+        ),
+        const SizedBox(height: 20),
+        Obx(() {
+          final state = _loginPageCtr.codeInfo.value;
+          final ready = _loginPageCtr.officialAppLoginUri != null;
+          final status = switch (state) {
+            Loading() => '正在获取二维码…',
+            Error(:final errMsg) => errMsg ?? '获取二维码失败，请重试',
+            Success() when !ready => '二维码已过期，请刷新',
+            Success() =>
+              _loginPageCtr.statusQRCode.value.isEmpty
+                  ? '请点击下方按钮跳转到哔哩哔哩 App 授权登录'
+                  : _loginPageCtr.statusQRCode.value,
+          };
+          return Column(
+            children: [
+              Text(
+                status,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: theme.colorScheme.secondaryFixedDim),
+              ),
+              if (ready) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '剩余有效时间: ${_loginPageCtr.qrCodeLeftTime.value} 秒',
+                  style: TextStyle(
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: theme.colorScheme.primaryFixedDim,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 20),
+              OutlinedButton.icon(
+                onPressed: ready ? _openOfficialAppLogin : null,
+                icon: const Icon(Icons.open_in_new),
+                label: const Text('跳转哔哩哔哩登录'),
+              ),
+              const SizedBox(height: 8),
+              TextButton.icon(
+                onPressed: _loginPageCtr.refreshQRCode,
+                icon: const Icon(Icons.refresh),
+                label: const Text('刷新二维码'),
+              ),
+            ],
+          );
+        }),
+      ],
+    );
+  }
+
+  Future<void> _openOfficialAppLogin() async {
+    if (_isLaunchingOfficialLogin) return;
+    final link = _loginPageCtr.officialAppLoginUri;
+    if (link == null) {
+      SmartDialog.showToast('二维码未就绪，请刷新后重试');
+      return;
+    }
+    _isLaunchingOfficialLogin = true;
+    try {
+      final opened = await Utils.channel.invokeMethod<bool>(
+        'openOfficialAppLogin',
+        {'uri': link},
+      );
+      if (opened != true && mounted) {
+        SmartDialog.showToast('未找到哔哩哔哩 App，请先安装或使用二维码登录');
+      }
+    } on PlatformException catch (e) {
+      if (mounted) {
+        final code = e.code.toLowerCase();
+        final message = e.message?.toLowerCase() ?? '';
+        final notFound =
+            code.contains('not_found') ||
+            code.contains('activity') ||
+            message.contains('activity') ||
+            message.contains('resolve');
+        SmartDialog.showToast(
+          notFound ? '未找到哔哩哔哩 App，请先安装或使用二维码登录' : '无法打开哔哩哔哩 App，请使用二维码登录',
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        SmartDialog.showToast('无法打开哔哩哔哩 App，请使用二维码登录');
+      }
+    } finally {
+      _isLaunchingOfficialLogin = false;
+    }
   }
 
   Widget loginByCookie() {
@@ -582,26 +688,36 @@ class _LoginPageState extends State<LoginPage> {
                   child: TabBar(
                     isScrollable: true,
                     dividerHeight: 0,
-                    tabs: const [
-                      Tab(
+                    tabs: [
+                      const Tab(
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [Icon(Icons.password), Text(' 密码')],
                         ),
                       ),
-                      Tab(
+                      const Tab(
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [Icon(Icons.sms_outlined), Text(' 短信')],
                         ),
                       ),
-                      Tab(
+                      const Tab(
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [Icon(Icons.qr_code), Text(' 扫码')],
                         ),
                       ),
-                      Tab(
+                      if (Platform.isAndroid)
+                        const Tab(
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.open_in_browser_outlined),
+                              Text(' 跳转登录'),
+                            ],
+                          ),
+                        ),
+                      const Tab(
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -622,11 +738,16 @@ class _LoginPageState extends State<LoginPage> {
         children: [
           if (isPortrait)
             TabBar(
-              tabs: const [
-                Tab(icon: Icon(Icons.password), text: '密码'),
-                Tab(icon: Icon(Icons.sms_outlined), text: '短信'),
-                Tab(icon: Icon(Icons.qr_code), text: '扫码'),
-                Tab(icon: Icon(Icons.cookie_outlined), text: 'Cookie'),
+              tabs: [
+                const Tab(icon: Icon(Icons.password), text: '密码'),
+                const Tab(icon: Icon(Icons.sms_outlined), text: '短信'),
+                const Tab(icon: Icon(Icons.qr_code), text: '扫码'),
+                if (Platform.isAndroid)
+                  const Tab(
+                    icon: Icon(Icons.open_in_browser_outlined),
+                    text: '跳转',
+                  ),
+                const Tab(icon: Icon(Icons.cookie_outlined), text: 'Cookie'),
               ],
               controller: _loginPageCtr.tabController,
             ),
@@ -645,6 +766,7 @@ class _LoginPageState extends State<LoginPage> {
                     tabViewOuter(loginByPassword()),
                     tabViewOuter(loginBySmS()),
                     tabViewOuter(loginByQRCode()),
+                    if (Platform.isAndroid) tabViewOuter(loginByJumpLogin()),
                     tabViewOuter(loginByCookie()),
                   ],
                 ),

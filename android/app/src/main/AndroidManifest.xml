@@ -34,6 +34,18 @@
         </intent>
     </queries>
 
+    <queries>
+        <!-- 跳转登录：查询并拉起官方哔哩哔哩 App -->
+        <package android:name="tv.danmaku.bili" />
+        <package android:name="tv.danmaku.bilibilihd" />
+        <package android:name="com.bilibili.app.in" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="bilibili" />
+        </intent>
+    </queries>
+
     <application xmlns:tools="http://schemas.android.com/tools"
         android:name="${applicationName}"
         android:allowBackup="false"

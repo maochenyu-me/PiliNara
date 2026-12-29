@@ -13,6 +13,7 @@ import 'package:PiliPlus/models/common/account_type.dart';
 import 'package:PiliPlus/models/login/captcha_config.dart';
 import 'package:PiliPlus/models/login/model.dart';
 import 'package:PiliPlus/pages/login/geetest/geetest_webview_dialog.dart';
+import 'package:PiliPlus/pages/login/official_app_login.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
@@ -51,8 +52,12 @@ class LoginPageController extends GetxController
   Timer? qrCodeTimer;
   Timer? smsSendCooldownTimer;
 
+  static const int _qrCodeTabIndex = 2;
+  static const int _jumpLoginTabIndex = 3;
+
   bool _isReq = false;
   bool _isImportingWebLogin = false;
+  final RxBool _isRefreshingQRCode = false.obs;
 
   static const Set<String> _requiredWebLoginCookies = {
     'SESSDATA',
@@ -64,8 +69,10 @@ class LoginPageController extends GetxController
   @override
   void onInit() {
     super.onInit();
-    tabController = TabController(length: 4, vsync: this)
-      ..addListener(_handleTabChange);
+    tabController = TabController(
+      length: Platform.isAndroid ? 5 : 4,
+      vsync: this,
+    )..addListener(_handleTabChange);
   }
 
   @override
@@ -83,46 +90,77 @@ class LoginPageController extends GetxController
     super.onClose();
   }
 
-  Future<void> refreshQRCode() async {
-    final res = await LoginHttp.getHDcode();
-    if (res case Success(:final response)) {
-      qrCodeTimer?.cancel();
-      codeInfo.value = res;
-      qrCodeTimer = Timer.periodic(const Duration(milliseconds: 1000), (t) {
-        final left = 180 - t.tick;
-        if (left <= 0) {
-          t.cancel();
-          statusQRCode.value = '二维码已过期，请刷新';
-          qrCodeLeftTime.value = 0;
-          return;
-        }
-        qrCodeLeftTime.value = left;
-        if (_isReq || tabController.index != 2) return;
+  bool get _isQRCodeTabActive =>
+      tabController.index == _qrCodeTabIndex ||
+      (Platform.isAndroid && tabController.index == _jumpLoginTabIndex);
 
-        _isReq = true;
-        LoginHttp.codePoll(response.authCode).then((value) async {
-          _isReq = false;
-          if (value['status']) {
+  String? get officialAppLoginUri {
+    if (isClosed || _isRefreshingQRCode.value || qrCodeLeftTime.value <= 0) {
+      return null;
+    }
+    return buildOfficialAppLoginUri(codeInfo.value.dataOrNull?.url);
+  }
+
+  Future<void> refreshQRCode() async {
+    if (_isRefreshingQRCode.value || isClosed) return;
+    _isRefreshingQRCode.value = true;
+    qrCodeTimer?.cancel();
+    codeInfo.value = LoadingState<({String authCode, String url})>.loading();
+    try {
+      final res = await LoginHttp.getHDcode();
+      if (isClosed) return;
+      if (res case Success(:final response)) {
+        _isReq = false;
+        codeInfo.value = res;
+        qrCodeLeftTime.value = 180;
+        statusQRCode.value = '';
+        qrCodeTimer = Timer.periodic(const Duration(milliseconds: 1000), (t) {
+          final left = 180 - t.tick;
+          if (left <= 0) {
             t.cancel();
-            statusQRCode.value = '扫码成功';
-            await setAccount(
-              value['data'],
-              value['data']['cookie_info']['cookies'],
-            );
-            Get.back();
-          } else if (value['code'] == 86038) {
-            t.cancel();
+            statusQRCode.value = '二维码已过期，请刷新';
             qrCodeLeftTime.value = 0;
-          } else {
-            statusQRCode.value = value['msg'];
+            return;
           }
+          qrCodeLeftTime.value = left;
+          if (_isReq || !_isQRCodeTabActive) return;
+
+          _isReq = true;
+          LoginHttp.codePoll(response.authCode).then((value) async {
+            _isReq = false;
+            if (isClosed ||
+                codeInfo.value.dataOrNull?.authCode != response.authCode) {
+              return;
+            }
+            if (value['status']) {
+              t.cancel();
+              statusQRCode.value = '扫码成功';
+              await setAccount(
+                value['data'],
+                value['data']['cookie_info']['cookies'],
+              );
+              Get.back();
+            } else if (value['code'] == 86038) {
+              t.cancel();
+              statusQRCode.value = '二维码已过期，请刷新';
+              qrCodeLeftTime.value = 0;
+            } else {
+              statusQRCode.value = value['msg'];
+            }
+          });
         });
-      });
+      } else {
+        codeInfo.value = res;
+        qrCodeLeftTime.value = 0;
+        statusQRCode.value = '';
+      }
+    } finally {
+      _isRefreshingQRCode.value = false;
     }
   }
 
   void _handleTabChange() {
-    if (tabController.index == 2) {
+    if (_isQRCodeTabActive) {
       if (qrCodeTimer == null || !qrCodeTimer!.isActive) {
         refreshQRCode();
       }
