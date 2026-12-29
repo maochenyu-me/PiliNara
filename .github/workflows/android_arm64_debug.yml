@@ -1,0 +1,65 @@
+name: Android arm64-v8a Debug
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+    paths-ignore:
+      - "**.md"
+  workflow_dispatch:
+
+jobs:
+  android_arm64_debug:
+    name: Build Android arm64-v8a Debug
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: "zulu"
+          java-version: "21"
+          cache: "gradle"
+          cache-dependency-path: |
+            android/*.gradle*
+            android/**/gradle-wrapper.properties
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version-file: pubspec.yaml
+          cache: true
+
+      - name: Apply Patch
+        shell: pwsh
+        run: lib/scripts/patch.ps1 android
+        continue-on-error: true
+
+      - name: Set and Extract version
+        shell: pwsh
+        run: lib/scripts/build.ps1 android
+
+      - name: Flutter Build arm64-v8a Debug APK
+        run: flutter build apk --debug --target-platform android-arm64 --split-per-abi --dart-define-from-file=pili_release.json --pub
+
+      - name: Rename APK
+        shell: bash
+        run: mv build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk "PiliNara_android_${{ env.version }}_arm64-v8a_debug.apk"
+
+      - name: Upload arm64-v8a Debug APK
+        uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          name: Android_arm64-v8a_debug
+          path: PiliNara_android_*_arm64-v8a_debug.apk

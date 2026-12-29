@@ -300,7 +300,7 @@
 
 ## 下载
 
-可以从 [Releases](https://github.com/Starfallan/PiliNara/releases) 下载，或克隆仓库拉取代码后在本地编译。
+可以从 [Releases](https://github.com/maochenyu-me/PiliNara/releases) 下载，或克隆仓库拉取代码后在本地编译。
 
 ### Arch Linux
 
@@ -369,10 +369,10 @@ yay -S pilinara-bin
 
 ## Star History
 
-<a href="https://www.star-history.com/?repos=starfallan%2Fpilinara&type=date&legend=bottom-right">
+<a href="https://www.star-history.com/?repos=maochenyu-me%2Fpilinara&type=date&legend=bottom-right">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=starfallan/pilinara&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=starfallan/pilinara&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=starfallan/pilinara&type=date&legend=top-left" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=maochenyu-me/pilinara&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=maochenyu-me/pilinara&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=maochenyu-me/pilinara&type=date&legend=top-left" />
  </picture>
 </a>

@@ -7,9 +7,9 @@
 
 [中文](README.md) | English
 
-![GitHub repo size](https://img.shields.io/github/repo-size/Starfallan/PiliNara)
-![GitHub Repo stars](https://img.shields.io/github/stars/Starfallan/PiliNara)
-![GitHub all releases](https://img.shields.io/github/downloads/Starfallan/PiliNara/total)
+![GitHub repo size](https://img.shields.io/github/repo-size/maochenyu-me/PiliNara)
+![GitHub Repo stars](https://img.shields.io/github/stars/maochenyu-me/PiliNara)
+![GitHub all releases](https://img.shields.io/github/downloads/maochenyu-me/PiliNara/total)
 
 </div>
 
@@ -28,7 +28,7 @@
 
 ## Download
 
-Download a build from [Releases](https://github.com/Starfallan/PiliNara/releases), or clone the repository and build it locally.
+Download a build from [Releases](https://github.com/maochenyu-me/PiliNara/releases), or clone the repository and build it locally.
 
 ### Third-Party Community Forks
 
@@ -61,10 +61,10 @@ Thank you for using PiliNara.
 
 ## Star History
 
-<a href="https://star-history.dera.page/#Starfallan/PiliNara">
+<a href="https://star-history.dera.page/#maochenyu-me/PiliNara">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://star-history.dera.page/svg?repos=Starfallan/PiliNara&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://star-history.dera.page/svg?repos=Starfallan/PiliNara" />
-   <img alt="Star History Chart" src="https://star-history.dera.page/svg?repos=Starfallan/PiliNara" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://star-history.dera.page/svg?repos=maochenyu-me/PiliNara&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://star-history.dera.page/svg?repos=maochenyu-me/PiliNara" />
+   <img alt="Star History Chart" src="https://star-history.dera.page/svg?repos=maochenyu-me/PiliNara" />
  </picture>
 </a>
