@@ -7,6 +7,7 @@ import 'package:PiliPlus/common/widgets/dialog/dialog.dart';
 import 'package:PiliPlus/models/common/lyrics/lyric_line.dart';
 import 'package:PiliPlus/models/common/lyrics/lyric_source.dart';
 import 'package:PiliPlus/pages/audio/lyrics/controller.dart';
+import 'package:PiliPlus/pages/audio/lyrics/online_search_sheet.dart';
 import 'package:PiliPlus/utils/lyrics/karaoke_policy.dart';
 import 'package:PiliPlus/utils/lyrics/lyric_parser.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
@@ -242,10 +243,12 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
       final source = _c.currentSource.value;
       final track = _c.selectedTrack.value;
       final name = _c.lrcFileName.value;
+      final online = _c.onlineLabel.value;
       final label = switch (source) {
         LyricsSourceKind.lrc => '本地 LRC：${name.isEmpty ? '已导入歌词' : name}',
         LyricsSourceKind.subtitle =>
           '字幕：${track != null ? track.lanDoc : (_c.subtitleTracks.isNotEmpty ? _c.subtitleTracks.first.lanDoc : '')}',
+        LyricsSourceKind.online => '在线歌词：${online.isEmpty ? '已匹配' : online}',
         null => '选择歌词来源（当前无可用歌词）',
       };
       return Row(
@@ -379,6 +382,41 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
                           unawaited(_c.selectLrcSource());
                         },
                       ),
+                    // 在线歌词：已匹配时可直接切回；下方动作区提供搜索入口
+                    if (_c.hasOnlineLyrics.value)
+                      ListTile(
+                        dense: true,
+                        leading: const Icon(
+                          Icons.cloud_done_outlined,
+                          size: 20,
+                        ),
+                        title: const Text(
+                          '在线歌词',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 14),
+                        ),
+                        subtitle: Text(
+                          _c.onlineLabel.value,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: colorScheme.outline,
+                          ),
+                        ),
+                        trailing: source == LyricsSourceKind.online
+                            ? Icon(
+                                Icons.check_rounded,
+                                size: 20,
+                                color: colorScheme.primary,
+                              )
+                            : null,
+                        onTap: () {
+                          Get.back();
+                          unawaited(_c.selectOnlineSource());
+                        },
+                      ),
                     for (final item in tracks)
                       ListTile(
                         dense: true,
@@ -426,6 +464,23 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
                           ),
                         ),
                       ),
+                    // 翻译 / 罗马音副行显示开关（全局记忆）
+                    Obx(() {
+                      final show = _c.showLyricTranslation.value;
+                      return ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.translate, size: 20),
+                        title: const Text(
+                          '显示翻译 / 罗马音',
+                          style: TextStyle(fontSize: 14),
+                        ),
+                        trailing: Switch(
+                          value: show,
+                          onChanged: _c.setShowLyricTranslation,
+                        ),
+                        onTap: () => _c.setShowLyricTranslation(!show),
+                      );
+                    }),
                     const Divider(height: 1),
                     Padding(
                       padding: const EdgeInsets.all(8),
@@ -434,6 +489,18 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
                         runSpacing: 8,
                         children: [
                           TextButton.icon(
+                            onPressed: () async {
+                              Get.back();
+                              if (!pageContext.mounted) return;
+                              await showOnlineLyricSearchSheet(
+                                pageContext,
+                                _c,
+                              );
+                            },
+                            icon: const Icon(Icons.search, size: 18),
+                            label: const Text('搜索在线歌词'),
+                          ),
+                          TextButton.icon(
                             onPressed: () {
                               Get.back();
                               unawaited(_c.importLrc());
@@ -441,6 +508,22 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
                             icon: const Icon(Icons.upload_file, size: 18),
                             label: Text(hasLrc ? '替换 LRC' : '导入 LRC'),
                           ),
+                          if (_c.hasOnlineLyrics.value)
+                            TextButton.icon(
+                              onPressed: () {
+                                Get.back();
+                                unawaited(_c.deleteOnlineLyrics());
+                              },
+                              icon: Icon(
+                                Icons.cloud_off_outlined,
+                                size: 18,
+                                color: colorScheme.error,
+                              ),
+                              label: Text(
+                                '移除在线歌词',
+                                style: TextStyle(color: colorScheme.error),
+                              ),
+                            ),
                           if (hasLrc)
                             TextButton.icon(
                               onPressed: () async {
@@ -487,6 +570,7 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
       final revision = _c.lyricsRevision.value;
       final ktvEnabled = _c.ktvModeEnabled.value;
       final isPlaying = _c.isPlaying.value;
+      final showTranslation = _c.showLyricTranslation.value;
       final lines = _c.lines;
 
       if (status == LyricsLoadStatus.loading ||
@@ -538,6 +622,13 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
                   icon: const Icon(Icons.refresh, size: 18),
                   label: const Text('重试'),
                 ),
+                TextButton.icon(
+                  onPressed: () => unawaited(
+                    showOnlineLyricSearchSheet(context, _c),
+                  ),
+                  icon: const Icon(Icons.search, size: 18),
+                  label: const Text('搜索在线歌词'),
+                ),
                 ElevatedButton.icon(
                   onPressed: () => unawaited(_c.importLrc()),
                   icon: const Icon(Icons.upload_file, size: 18),
@@ -570,16 +661,29 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Text(
-                '视频没有可用字幕时，可导入 UTF-8 编码的本地 LRC 文件充当歌词',
+                '视频没有可用字幕时，可搜索在线歌词，或导入 UTF-8 编码的本地 LRC 文件',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 12, color: colorScheme.outline),
               ),
             ),
             const SizedBox(height: 14),
-            ElevatedButton.icon(
-              onPressed: () => unawaited(_c.importLrc()),
-              icon: const Icon(Icons.upload_file, size: 18),
-              label: const Text('导入 LRC 歌词'),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ElevatedButton.icon(
+                  onPressed: () =>
+                      unawaited(showOnlineLyricSearchSheet(context, _c)),
+                  icon: const Icon(Icons.search, size: 18),
+                  label: const Text('搜索在线歌词'),
+                ),
+                TextButton.icon(
+                  onPressed: () => unawaited(_c.importLrc()),
+                  icon: const Icon(Icons.upload_file, size: 18),
+                  label: const Text('导入 LRC 歌词'),
+                ),
+              ],
             ),
           ],
         );
@@ -646,6 +750,51 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
                               : colorScheme.onSurfaceVariant,
                         ),
                       );
+                // 在线歌词翻译 / 罗马音副行：放在模糊包裹之前，使非当前句的副行也一起渐隐
+                if (showTranslation &&
+                    ((line.translation?.isNotEmpty ?? false) ||
+                        (line.romanization?.isNotEmpty ?? false))) {
+                  final tr = line.translation?.trim() ?? '';
+                  final rm = line.romanization?.trim() ?? '';
+                  content = Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      content,
+                      if (tr.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 3),
+                          child: Text(
+                            tr,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: highlighted ? 13 : 12,
+                              height: 1.3,
+                              color: highlighted
+                                  ? colorScheme.primary.withValues(alpha: 0.8)
+                                  : colorScheme.onSurfaceVariant.withValues(
+                                      alpha: 0.85,
+                                    ),
+                            ),
+                          ),
+                        ),
+                      if (rm.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            rm,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 12,
+                              height: 1.25,
+                              color: colorScheme.onSurfaceVariant.withValues(
+                                alpha: 0.7,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  );
+                }
                 // KTV 模式：非当前句按与当前高亮句组的行距加距焦模糊与降透明
                 if (ktvEnabled && !highlighted && activeGroupStart >= 0) {
                   final distance = index < activeGroupStart

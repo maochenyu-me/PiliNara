@@ -113,7 +113,7 @@ Future<void> showLyricCalibrationSheet(
               ),
               const SizedBox(height: 12),
               Text(
-                '建议停在「歌词」页边听边调，上方歌词高亮会实时变化；LRC 与不同字幕轨的偏移各自独立保存。',
+                '建议停在「歌词」页边听边调，上方歌词高亮会实时变化；LRC、字幕轨与在线歌词的偏移各自独立保存。',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 12, color: colorScheme.outline),
               ),

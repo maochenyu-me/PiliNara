@@ -34,6 +34,8 @@ class LyricLine {
     required this.text,
     this.endMs,
     this.spans = const [],
+    this.translation,
+    this.romanization,
   });
 
   /// 该句在音频时间轴上的起始毫秒。
@@ -48,6 +50,12 @@ class LyricLine {
   /// 增强 LRC `<mm:ss.xx>` 提供的词级时间片段；没有则为空列表。
   final List<LyricSpan> spans;
 
+  /// 在线歌词附带的翻译文本（可选，按时间轴对齐到主句）。
+  final String? translation;
+
+  /// 在线歌词附带的罗马音文本（可选，仅对假名歌词附上）。
+  final String? romanization;
+
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
@@ -55,6 +63,8 @@ class LyricLine {
     if (startMs != other.startMs ||
         text != other.text ||
         endMs != other.endMs ||
+        translation != other.translation ||
+        romanization != other.romanization ||
         spans.length != other.spans.length) {
       return false;
     }
@@ -65,7 +75,14 @@ class LyricLine {
   }
 
   @override
-  int get hashCode => Object.hash(startMs, text, endMs, Object.hashAll(spans));
+  int get hashCode => Object.hash(
+    startMs,
+    text,
+    endMs,
+    translation,
+    romanization,
+    Object.hashAll(spans),
+  );
 
   @override
   String toString() =>

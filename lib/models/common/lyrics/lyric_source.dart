@@ -2,7 +2,7 @@
 import 'dart:convert';
 
 /// 当前生效的歌词来源类型。
-enum LyricsSourceKind { lrc, subtitle }
+enum LyricsSourceKind { lrc, subtitle, online }
 
 /// 可供选择的视频字幕轨，与接口模型解耦。
 class LyricSubtitleTrack {
@@ -52,6 +52,7 @@ class LyricsPreferences {
       source: switch (sourceRaw) {
         'lrc' => LyricsSourceKind.lrc,
         'subtitle' => LyricsSourceKind.subtitle,
+        'online' => LyricsSourceKind.online,
         _ => null,
       },
       subtitleId: subtitleIdRaw is num ? subtitleIdRaw.toInt() : null,
@@ -69,6 +70,7 @@ class LyricsPreferences {
     'source': switch (source) {
       LyricsSourceKind.lrc => 'lrc',
       LyricsSourceKind.subtitle => 'subtitle',
+      LyricsSourceKind.online => 'online',
       null => null,
     },
     if (subtitleId != null) 'subtitleId': subtitleId,
@@ -132,11 +134,12 @@ class LyricSourceSelection {
 
 /// 歌词来源解析：
 /// 显式保存的来源仍可用则沿用（选过的字幕轨不存在时回退第一条）；
-/// 否则按 本地 LRC > 第一条字幕轨 > 无 的优先级回退。
+/// 未指定或所选来源失效时按 本地 LRC > 第一条字幕轨 > 已保存的在线歌词 > 无 的优先级回退。
 LyricSourceSelection resolveLyricSource({
   required LyricsPreferences? prefs,
   required bool hasLocalLrc,
   required List<LyricSubtitleTrack> tracks,
+  bool hasOnlineLyrics = false,
 }) {
   LyricSubtitleTrack? savedTrack;
   if (tracks.isNotEmpty && prefs != null) {
@@ -151,16 +154,17 @@ LyricSourceSelection resolveLyricSource({
     }
   }
 
+  final fallback = _fallbackSelection(
+    hasLocalLrc: hasLocalLrc,
+    tracks: tracks,
+    hasOnlineLyrics: hasOnlineLyrics,
+  );
+
   switch (prefs?.source) {
     case LyricsSourceKind.lrc:
-      if (hasLocalLrc) return const LyricSourceSelection(LyricsSourceKind.lrc);
-      if (tracks.isNotEmpty) {
-        return LyricSourceSelection(
-          LyricsSourceKind.subtitle,
-          track: tracks.first,
-        );
-      }
-      return LyricSourceSelection.none;
+      return hasLocalLrc
+          ? const LyricSourceSelection(LyricsSourceKind.lrc)
+          : fallback;
     case LyricsSourceKind.subtitle:
       if (tracks.isNotEmpty) {
         return LyricSourceSelection(
@@ -168,16 +172,41 @@ LyricSourceSelection resolveLyricSource({
           track: savedTrack ?? tracks.first,
         );
       }
-      if (hasLocalLrc) return const LyricSourceSelection(LyricsSourceKind.lrc);
-      return LyricSourceSelection.none;
+      return hasLocalLrc
+          ? const LyricSourceSelection(LyricsSourceKind.lrc)
+          : (hasOnlineLyrics
+                ? const LyricSourceSelection(LyricsSourceKind.online)
+                : LyricSourceSelection.none);
+    case LyricsSourceKind.online:
+      return hasOnlineLyrics
+          ? const LyricSourceSelection(LyricsSourceKind.online)
+          : fallback;
     case null:
-      if (hasLocalLrc) return const LyricSourceSelection(LyricsSourceKind.lrc);
-      if (tracks.isNotEmpty) {
-        return LyricSourceSelection(
-          LyricsSourceKind.subtitle,
-          track: tracks.first,
-        );
-      }
-      return LyricSourceSelection.none;
+      // 首次默认仍保持 本地 LRC > 字幕 > 已保存在线歌词（手动选过在线歌词时会记录 source=online）
+      return hasLocalLrc
+          ? const LyricSourceSelection(LyricsSourceKind.lrc)
+          : (tracks.isNotEmpty
+                ? LyricSourceSelection(
+                    LyricsSourceKind.subtitle,
+                    track: tracks.first,
+                  )
+                : (hasOnlineLyrics
+                      ? const LyricSourceSelection(LyricsSourceKind.online)
+                      : LyricSourceSelection.none));
   }
+}
+
+LyricSourceSelection _fallbackSelection({
+  required bool hasLocalLrc,
+  required List<LyricSubtitleTrack> tracks,
+  required bool hasOnlineLyrics,
+}) {
+  if (hasLocalLrc) return const LyricSourceSelection(LyricsSourceKind.lrc);
+  if (tracks.isNotEmpty) {
+    return LyricSourceSelection(LyricsSourceKind.subtitle, track: tracks.first);
+  }
+  if (hasOnlineLyrics) {
+    return const LyricSourceSelection(LyricsSourceKind.online);
+  }
+  return LyricSourceSelection.none;
 }

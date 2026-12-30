@@ -995,6 +995,10 @@ abstract final class Pref {
   static int get audioSleepFadeSec =>
       _setting.get(SettingBoxKey.audioSleepFadeSec, defaultValue: 12);
 
+  // 歌词页是否显示在线歌词的翻译 / 罗马音副行（默认开启）
+  static bool get lyricShowTranslation =>
+      _setting.get(SettingBoxKey.lyricShowTranslation, defaultValue: true);
+
   static int get replyMinLevel =>
       _setting.get(SettingBoxKey.replyMinLevel, defaultValue: 0);
 

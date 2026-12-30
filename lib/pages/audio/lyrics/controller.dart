@@ -10,6 +10,7 @@ import 'package:PiliPlus/grpc/dm.dart';
 import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/lyrics/lyric_line.dart';
 import 'package:PiliPlus/models/common/lyrics/lyric_source.dart';
+import 'package:PiliPlus/models/common/lyrics/online_lyric_models.dart';
 import 'package:PiliPlus/models_new/video/video_play_info/subtitle.dart';
 import 'package:PiliPlus/pages/audio/controller.dart';
 import 'package:PiliPlus/utils/accounts.dart';
@@ -17,6 +18,9 @@ import 'package:PiliPlus/utils/extension/string_ext.dart';
 import 'package:PiliPlus/utils/lyrics/karaoke_policy.dart';
 import 'package:PiliPlus/utils/lyrics/lrc_storage.dart';
 import 'package:PiliPlus/utils/lyrics/lyric_parser.dart';
+import 'package:PiliPlus/utils/lyrics/online_lyric_parser.dart';
+import 'package:PiliPlus/utils/lyrics/online_lyric_service.dart';
+import 'package:PiliPlus/utils/lyrics/online_lyric_store.dart';
 import 'package:PiliPlus/utils/lyrics/subtitle_cache_store.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
@@ -44,6 +48,13 @@ class AudioLyricsController {
   // KTV 模式（卡拉 OK 逐字高亮）：全局持久化开关，默认关闭
   late final RxBool ktvModeEnabled = Pref.ktvMode.obs;
 
+  // 在线歌词：翻译/罗马音副行开关（全局记忆，默认开）
+  late final RxBool showLyricTranslation = Pref.lyricShowTranslation.obs;
+
+  // 在线歌词：当前分 P 是否已保存在线歌词及其展示标签
+  final RxBool hasOnlineLyrics = false.obs;
+  final RxString onlineLabel = ''.obs;
+
   // KTV 模式：当前播放状态与进度插值锚点（在 position 回调间隔内平滑推进）
   final RxBool isPlaying = false.obs;
   final Stopwatch _positionClock = Stopwatch();
@@ -63,8 +74,14 @@ class AudioLyricsController {
   /// 当前来源的有效校准偏移（毫秒，正值延后歌词，负值提前歌词）
   final RxInt offsetMs = 0.obs;
 
-  // 本地 LRC 偏移独立保存；字幕轨按分 P+lan 存在 localCache，互不影响
+  // 本地 LRC 偏移独立保存；字幕轨/在线歌词按分 P 存在 localCache，互不影响
   int _lrcOffsetMs = 0;
+  List<LyricLine>? _onlineLines;
+  OnlineLyricCandidate? _onlineCandidate;
+
+  /// 当前分 P 已保存在线歌词的来源候选信息（未保存或尚未加载完为 null）
+  OnlineLyricCandidate? get onlineCandidate => _onlineCandidate;
+  CancelToken? _onlineFetchCancelToken;
 
   final RxString lrcFileName = ''.obs;
 
@@ -98,6 +115,9 @@ class AudioLyricsController {
     if (kind == LyricsSourceKind.subtitle) {
       return selectedTrack.value != null && lines.isNotEmpty;
     }
+    if (kind == LyricsSourceKind.online) {
+      return lines.isNotEmpty;
+    }
     return false;
   }
 
@@ -109,6 +129,7 @@ class AudioLyricsController {
       final doc = selectedTrack.value?.lanDoc ?? '';
       return '作用于当前字幕轨${doc.isEmpty ? '' : '（$doc）'}';
     }
+    if (kind == LyricsSourceKind.online) return '作用于当前在线歌词';
     return '作用于当前歌词来源';
   }
 
@@ -196,10 +217,14 @@ class AudioLyricsController {
     if (!_isAndroidUgc()) {
       showLyricsTab.value = false;
       hasLocalLrc.value = false;
+      hasOnlineLyrics.value = false;
+      onlineLabel.value = '';
       _loadedCid = null;
       _initialLoadedForCid = false;
       _prefs = null;
       _lrcLines = null;
+      _onlineLines = null;
+      _onlineCandidate = null;
       _lrcOffsetMs = 0;
       offsetMs.value = 0;
       lines.clear();
@@ -212,9 +237,15 @@ class AudioLyricsController {
     _prefs = LrcStorage.readPreferences(cid);
     hasLocalLrc.value = LrcStorage.hasLrc(cid);
     lrcFileName.value = _prefs?.lrcFileName ?? '';
+    hasOnlineLyrics.value = OnlineLyricStore.hasForCid(cid);
+    onlineLabel.value = hasOnlineLyrics.value
+        ? OnlineLyricStore.readLabelForCid(cid)
+        : '';
     _lrcOffsetMs = LyricParser.clampOffsetMs(_prefs?.offsetMs ?? 0);
     offsetMs.value = _lrcOffsetMs;
     _lrcLines = null;
+    _onlineLines = null;
+    _onlineCandidate = null;
     _initialLoadedForCid = false;
   }
 
@@ -224,6 +255,8 @@ class AudioLyricsController {
     _bodyRequestSeq++;
     _bodyCancelToken?.cancel();
     _bodyCancelToken = null;
+    _onlineFetchCancelToken?.cancel();
+    _onlineFetchCancelToken = null;
     lines.clear();
     selectedTrack.value = null;
     currentSource.value = null;
@@ -253,10 +286,12 @@ class AudioLyricsController {
       hasLocalLrc.value = LrcStorage.hasLrc(cid);
     }
 
-    // 本地 LRC 与字幕轨并行准备：即使字幕请求失败，有本地 LRC 也不受影响
+    // 本地 LRC / 在线歌词 / 字幕轨并行准备：互不阻塞
     final localFuture = _loadLocalLrcIfPresent(cid, gen);
+    final onlineFuture = _loadOnlineIfPresent(cid, gen);
     final tracksFuture = _fetchSubtitleTracks(audio.oid.toInt(), cid, gen);
     await localFuture;
+    await onlineFuture;
     final tracks = await tracksFuture;
     if (gen != _loadGeneration || audio.currentCidForLyrics != cid) return;
 
@@ -266,6 +301,7 @@ class AudioLyricsController {
       prefs: _prefs,
       hasLocalLrc: hasLocalLrc.value,
       tracks: tracks,
+      hasOnlineLyrics: hasOnlineLyrics.value,
     );
 
     if (selection.kind == LyricsSourceKind.lrc) {
@@ -283,6 +319,14 @@ class AudioLyricsController {
         track: selection.track,
         persist: false,
         forceRefreshBody: force,
+      );
+      return;
+    }
+    if (selection.kind == LyricsSourceKind.online) {
+      await _applySource(
+        LyricsSourceKind.online,
+        track: null,
+        persist: false,
       );
       return;
     }
@@ -317,6 +361,23 @@ class AudioLyricsController {
     }
     _lrcLines = parsed;
     hasLocalLrc.value = true;
+  }
+
+  Future<void> _loadOnlineIfPresent(int cid, int gen) async {
+    final saved = await OnlineLyricStore.readForCid(cid);
+    if (gen != _loadGeneration || audio.currentCidForLyrics != cid) return;
+    if (saved == null || saved.lines.isEmpty) {
+      _onlineLines = null;
+      _onlineCandidate = null;
+      hasOnlineLyrics.value = false;
+      onlineLabel.value = '';
+      return;
+    }
+    _onlineLines = saved.lines;
+    _onlineCandidate = saved.candidate;
+    hasOnlineLyrics.value = true;
+    onlineLabel.value =
+        '${saved.candidate.provider.label} · ${saved.candidate.title}';
   }
 
   Future<List<LyricSubtitleTrack>> _fetchSubtitleTracks(
@@ -391,6 +452,9 @@ class AudioLyricsController {
       LyricsSourceKind.subtitle when track != null => LyricParser.clampOffsetMs(
         LrcStorage.readTrackOffset(cid, 'sub_${track.lan}'),
       ),
+      LyricsSourceKind.online => LyricParser.clampOffsetMs(
+        LrcStorage.readTrackOffset(cid, 'online'),
+      ),
       _ => 0,
     };
     offsetMs.value = sourceOffset;
@@ -426,6 +490,17 @@ class AudioLyricsController {
 
     if (source == LyricsSourceKind.subtitle && track != null) {
       await _loadSubtitleBody(track, forceRefresh: forceRefreshBody);
+      return;
+    }
+
+    if (source == LyricsSourceKind.online) {
+      final onlineLines = _onlineLines ?? const <LyricLine>[];
+      lines.assignAll(onlineLines);
+      status.value = onlineLines.isNotEmpty
+          ? LyricsLoadStatus.ready
+          : LyricsLoadStatus.empty;
+      lyricsRevision.value++;
+      _refreshActiveIndex(forcePositionRead: true);
       return;
     }
 
@@ -600,6 +675,113 @@ class AudioLyricsController {
     }
   }
 
+  /// 默认在线歌词搜索词（清理宣传方括号后的当前视频标题，用户可自由编辑）。
+  String defaultOnlineKeyword() => OnlineLyricParser.defaultKeyword(
+    audio.audioItem.value?.arc.title ?? '',
+  );
+
+  void setShowLyricTranslation(bool value) {
+    if (showLyricTranslation.value == value) return;
+    showLyricTranslation.value = value;
+    GStorage.setting.put(SettingBoxKey.lyricShowTranslation, value);
+  }
+
+  /// 搜索弹窗关闭/切歌时取消正在进行的在线歌词拉取，避免关闭弹窗后仍自动切换。
+  void cancelOnlineFetch() {
+    _onlineFetchCancelToken?.cancel();
+    _onlineFetchCancelToken = null;
+  }
+
+  /// 手动选定在线歌词候选：缓存优先，拉取/解析后按分 P 持久化并立即切换为在线歌词。
+  Future<bool> importOnlineCandidate(
+    OnlineLyricCandidate candidate,
+  ) async {
+    if (!_isAndroidUgc()) return false;
+    final cid = audio.currentCidForLyrics;
+    var lines = await OnlineLyricStore.readForCandidate(candidate);
+    if (lines == null || lines.isEmpty) {
+      _onlineFetchCancelToken?.cancel();
+      final token = CancelToken();
+      _onlineFetchCancelToken = token;
+      try {
+        lines = await OnlineLyricService.instance.fetchLyrics(
+          candidate: candidate,
+          cancelToken: token,
+        );
+      } catch (_) {
+        if (token.isCancelled) return false;
+        SmartDialog.showToast('在线歌词拉取失败或超时，请换一条或稍后重试');
+        return false;
+      }
+    }
+    if (lines.isEmpty) {
+      SmartDialog.showToast('该结果没有可用的歌词时间轴，请换一条');
+      return false;
+    }
+    final saved = await OnlineLyricStore.saveForCid(cid, candidate, lines);
+    if (!saved) {
+      SmartDialog.showToast('保存在线歌词失败，请重试');
+      return false;
+    }
+    if (audio.currentCidForLyrics != cid) {
+      SmartDialog.showToast('已为原分 P 保存在线歌词');
+      return false;
+    }
+    _onlineLines = lines;
+    _onlineCandidate = candidate;
+    hasOnlineLyrics.value = true;
+    onlineLabel.value = '${candidate.provider.label} · ${candidate.title}';
+    _prefs = (_prefs ?? const LyricsPreferences()).copyWith(
+      source: LyricsSourceKind.online,
+      offsetMs: _lrcOffsetMs,
+    );
+    await LrcStorage.savePreferences(cid, _prefs!);
+    await _applySource(LyricsSourceKind.online, persist: false);
+    SmartDialog.showToast('已切换到在线歌词');
+    return true;
+  }
+
+  Future<void> selectOnlineSource() async {
+    if (!hasOnlineLyrics.value) return;
+    if (_onlineLines == null || _onlineLines!.isEmpty) {
+      await _loadOnlineIfPresent(audio.currentCidForLyrics, _loadGeneration);
+    }
+    if (!hasOnlineLyrics.value) return;
+    await _applySource(LyricsSourceKind.online, persist: true);
+  }
+
+  /// 删除当前分 P 已匹配的在线歌词（不影响本地 LRC 与字幕）。
+  Future<void> deleteOnlineLyrics() async {
+    final cid = audio.currentCidForLyrics;
+    if (cid <= 0) return;
+    await OnlineLyricStore.deleteForCid(cid);
+    if (audio.currentCidForLyrics != cid) return;
+    _onlineLines = null;
+    _onlineCandidate = null;
+    hasOnlineLyrics.value = false;
+    onlineLabel.value = '';
+    if (currentSource.value == LyricsSourceKind.online) {
+      if (hasLocalLrc.value) {
+        await _applySource(LyricsSourceKind.lrc, persist: true);
+      } else if (subtitleTracks.isNotEmpty) {
+        await _applySource(
+          LyricsSourceKind.subtitle,
+          track: subtitleTracks.first,
+          persist: true,
+        );
+      } else {
+        _prefs = (_prefs ?? const LyricsPreferences()).copyWith(source: null);
+        await LrcStorage.savePreferences(cid, _prefs!);
+        currentSource.value = null;
+        lines.clear();
+        activeIndex.value = -1;
+        status.value = LyricsLoadStatus.empty;
+        lyricsRevision.value++;
+      }
+    }
+    SmartDialog.showToast('已移除当前分 P 的在线歌词');
+  }
+
   /// 删除当前分 P 的本地 LRC，回退到字幕（无字幕则为空态），并归零 LRC 偏移。
   Future<void> deleteLrc() async {
     final cid = audio.currentCidForLyrics;
@@ -634,6 +816,8 @@ class AudioLyricsController {
         track: savedTrack ?? subtitleTracks.first,
         persist: false,
       );
+    } else if (hasOnlineLyrics.value) {
+      await _applySource(LyricsSourceKind.online, persist: true);
     } else {
       currentSource.value = null;
       lines.clear();
@@ -665,6 +849,11 @@ class AudioLyricsController {
       // 250ms 防抖写盘（Hive put 同时更新内存）；切来源会先 flush 故立即可读
       _scheduleOffsetWrite(
         () => LrcStorage.saveTrackOffset(cid, key, next),
+      );
+    } else if (kind == LyricsSourceKind.online) {
+      offsetMs.value = next;
+      _scheduleOffsetWrite(
+        () => LrcStorage.saveTrackOffset(cid, 'online', next),
       );
     } else {
       // 无来源时仅更新显示值，不写持久化
@@ -772,5 +961,6 @@ class AudioLyricsController {
     audio.removePlayingListener(_onPlaying);
     unawaited(_mediaSub?.cancel());
     _bodyCancelToken?.cancel();
+    _onlineFetchCancelToken?.cancel();
   }
 }

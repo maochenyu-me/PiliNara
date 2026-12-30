@@ -165,6 +165,7 @@ abstract final class SettingBoxKey {
       monoAudioEnabled = 'monoAudioEnabled',
       audioDspPreset = 'audioDspPreset',
       audioSleepFadeSec = 'audioSleepFadeSec',
+      lyricShowTranslation = 'lyricShowTranslation',
       replyMinLevel = 'replyMinLevel',
       keepUpOwnerReply = 'keepUpOwnerReply',
       keepUpTopReply = 'keepUpTopReply',

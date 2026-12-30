@@ -1,5 +1,42 @@
 # 功能改动记录
 
+## 2026-12-30：听视频第 3 包（在线歌词手动搜索 + 翻译/罗马音 + 缓存与独立校准）
+
+### 改动功能
+
+- **多源在线歌词手动搜索**：在歌词来源面板与歌词页空态/加载失败态新增「搜索在线歌词」入口。搜索弹窗默认填入清理首尾方括号宣传标签后的视频标题（可自由修改），支持「全部来源 / 网易云音乐 / QQ音乐 / 酷狗音乐」筛选；并发请求三家、单源 5 秒超时，失败来源不拖累其他来源；候选按标题/歌手相关性排序（不隐藏候选，用户自行挑选，避免 B 站视频名自动配错歌词），显示曲名、歌手、来源与时长。关闭弹窗立即取消搜索请求与正在进行的歌词拉取。
+- **三家接口与格式适配（参考 BiliPai LyricsNetworkProviders）**：使用独立新建的 `Dio` 实例请求公开接口，**不挂 B 站 Cookie/请求头拦截器、不携带用户登录凭据**：
+  - 网易云：`music.163.com/api/search/get` 搜索，`/api/song/lyric` 拉取，优先 `yrc` 词级逐字数据（`convertYrcToLrc` 转为增强 LRC `<mm:ss.xxx>` 标签）——**在 KTV 模式下直接使用真实逐字时间轴扫色**；翻译 `ytlrc ?? tlyric`、罗马音 `yromalrc ?? romalrc` 同样转换后合并。
+  - QQ 音乐：`smartbox_new.fcg` 搜索，`fcg_query_lyric_new.fcg`（`nobase64=1`）拉取 `lyric` 与 `trans` 并解码 HTML 实体。
+  - 酷狗：`song_search_v2` 搜索，`krcs.kugou.com/search` 拿 id/accesskey 后 `lyrics.kugou.com/download?fmt=lrc` 下载并 base64 解码。
+- **歌词缓存与按分 P 持久化**：
+  - 按候选身份缓存完整解析结果到 `lyrics/online_cache/<hash>.json`（30 天 TTL，临时文件原子改名），其他视频搜到同一首歌免重复拉取。
+  - 用户选中的在线歌词持久化到 `lyrics/<cid>_online.json`（含完整 `LyricLine` 的文本/起止/spans/翻译/罗马音与候选元数据），候选展示标签存 `localCache`（`lyricsOnlineMeta_<cid>`）方便快速显示。重启后按 `prefs.source` 记忆恢复；首次未指定来源默认仍是 本地 LRC > 字幕 > 已保存在线歌词；手动选过在线歌词后下次直接沿用（文件被删则回退 LRC > 字幕）。
+- **翻译 / 罗马音副行展示**：`LyricLine` 新增可选 `translation`、`romanization` 字段（兼容既有构造与相等比较）；合并时翻译按时间戳精确匹配、±300ms 内最近未占用行兜底，过滤纯音符/与主句重复的伪翻译；罗马音仅对含假名的主句附上。歌词行在主文本下方显示副行，非当前句的副行一起参与 KTV 距焦模糊渐隐；来源面板新增「显示翻译 / 罗马音」开关（`lyricShowTranslation` 默认开启，全局记忆随设置导出/导入）。
+- **在线歌词校准与移除**：在线歌词也支持「歌词校准」，偏移单独存 `localCache`（`lyricsOffset_<cid>_online`），与 LRC/字幕轨互不叠加，同样参与高亮匹配与 KTV 扫色/点击跳转。来源面板提供「移除在线歌词」按钮，移除后回退本地 LRC / 字幕 / 无；删除本地 LRC 时若无字幕也会回退到已保存的在线歌词。
+- `GLOSSARY.md` 同步更新「歌词来源」「歌词校准」定义，新增「在线歌词」「A-B 循环」「单耳模式」「音效预设」「睡眠定时淡出」术语。
+
+### 改动文件
+
+- `lib/models/common/lyrics/lyric_line.dart`（新增 `translation`、`romanization` 字段与相等比较）
+- `lib/models/common/lyrics/online_lyric_models.dart`（新增在线来源枚举、候选、Raw 与保存结果模型）
+- `lib/models/common/lyrics/lyric_source.dart`（`LyricsSourceKind.online` 序列化与 `resolveLyricSource` 在线来源解析）
+- `lib/utils/lyrics/online_lyric_parser.dart`（三家 JSON/LRC 解析、YRC 转增强 LRC、翻译/罗马音合并、相关性排序与持久化编解码纯逻辑）
+- `lib/utils/lyrics/online_lyric_service.dart`（独立 Dio 三家并发搜索/超时与歌词拉取）
+- `lib/utils/lyrics/online_lyric_store.dart`（按分 P 在线歌词存储与候选缓存、原子写盘）
+- `lib/utils/storage_key.dart`、`lib/utils/storage_pref.dart`（新增 `lyricShowTranslation` 键与默认开启读取）
+- `lib/pages/audio/lyrics/controller.dart`（在线来源加载/切换/拉取/缓存/删除/取消/独立偏移与翻译开关）
+- `lib/pages/audio/lyrics/online_search_sheet.dart`（新增在线歌词搜索与候选选择弹窗）
+- `lib/pages/audio/lyrics/view.dart`（来源栏与来源面板在线歌词条目、搜索与移除入口、翻译/罗马音开关与副行渲染、空态/失败态搜索按钮）
+- `lib/pages/audio/lyrics/calibration_sheet.dart`（提示文案包含在线歌词）
+- `test/utils/lyrics/online_lyric_parser_test.dart`（新增三家解析、YRC 转增强 LRC、合并过滤、TTL、来源优先级单测）
+- `GLOSSARY.md`、`gongneng.md`
+
+### 验证记录
+
+- `flutter test --no-pub` 5 个纯逻辑测试文件合跑：58 个测试全部通过（A-B 循环、单耳参数、字幕缓存、睡眠淡出、音效预设、LRC/字幕/KTV/迟滞、三家在线歌词/YRC/翻译合并/TTL/来源优先级、AI 评论过滤策略）。
+- 定向 `dart analyze` 覆盖 `lib/utils/lyrics`、`lib/models/common/lyrics`、`lib/pages/audio/lyrics`、`lib/utils/audio`、预设与单耳管理、存储键/偏好以及 `test/utils/audio`、`test/utils/lyrics`：全部 `No issues found!`（`lib/pages/audio/view.dart` 仍仅有本地未打补丁 SDK 的 5 个既有 `MediaQuery` 报错）。
+
 ## 2026-12-30：听视频第 2 包（睡眠定时柔和淡出 + 音效预设）
 
 ### 改动功能
