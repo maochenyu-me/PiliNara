@@ -1,5 +1,21 @@
 # 功能改动记录
 
+## 2026-12-30：修复正式版 APK 缺少 v3 签名导致 vivo 提示「缺乏开发者证书」
+
+### 原因
+
+- 0.0.4 Release 正式包经 `apksigner verify` 验证：证书有效（CN=PiliNara，有效期至 2054），但只有 v2 签名（v1=false、v3=false）；而可正常安装的 debug 包由 `apksigner` 命令行重签，带有 v2+v3 签名。
+- `android/app/build.gradle.kts` 的 release signingConfig 只显式设置了 `enableV1Signing = true`、`enableV2Signing = true`，未开启 `enableV3Signing`；AGP 默认不生成 v3 签名，vivo（Android 16）安装器因此报「安装包缺少开发者证书」。
+
+### 修复
+
+- `android/app/build.gradle.kts` 的 release signingConfig 增加 `enableV3Signing = true`，使正式包与 debug 包一样带 v2+v3 签名。
+
+### 改动文件
+
+- `android/app/build.gradle.kts`
+- `gongneng.md`（本记录）
+
 ## 2026-12-30：修复构建警告并统一 Android arm64-v8a 的 Release/Debug 工作流
 
 ### 构建警告修复

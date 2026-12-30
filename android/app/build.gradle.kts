@@ -51,6 +51,8 @@ android {
             keyPassword = keyProperties.getProperty("keyPassword")
             enableV1Signing = true
             enableV2Signing = true
+            // 开启 v3 签名：vivo(Android 16) 安装器对仅 v2 签名的正式包会报「缺乏开发者证书」
+            enableV3Signing = true
         }
     }
 
