@@ -431,6 +431,8 @@ class AudioController extends GetxController
     from = args['from'];
     heroTag = args['heroTag'];
     _start = args['start'];
+    // 首次进入听视频是否自动播放（视频详情页传入原视频实时播放状态，其余入口默认 true）
+    final bool initialAutoPlay = args['autoPlay'] as bool? ?? true;
     final int? extraId = args['extraId'];
     if (extraId != null) {
       this.extraId = Int64(extraId);
@@ -452,12 +454,13 @@ class AudioController extends GetxController
         ua: BrowserUa.pc,
         referer: HttpString.baseUrl,
         volume: _videoDetailController?.volume,
+        autoPlay: initialAutoPlay,
       );
     }
     ConnectivityUtils.isWiFi.then((isWiFi) {
       cacheAudioQa = isWiFi ? Pref.defaultAudioQa : Pref.defaultAudioQaCellular;
       if (!hasAudioUrl) {
-        _queryPlayUrl();
+        _queryPlayUrl(autoPlay: initialAutoPlay);
       }
     });
     videoPlayerServiceHandler
@@ -588,7 +591,7 @@ class AudioController extends GetxController
     }
   }
 
-  Future<bool> _queryPlayUrl() async {
+  Future<bool> _queryPlayUrl({bool? autoPlay}) async {
     _querySponsorBlock();
     final res = await AudioGrpc.audioPlayUrl(
       itemType: itemType,
@@ -596,7 +599,7 @@ class AudioController extends GetxController
       subId: subId,
     );
     if (res case Success(:final response)) {
-      _onPlay(response);
+      _onPlay(response, autoPlay: autoPlay ?? true);
       return true;
     } else {
       res.toast();
@@ -604,7 +607,7 @@ class AudioController extends GetxController
     }
   }
 
-  void _onPlay(PlayURLResp data) {
+  void _onPlay(PlayURLResp data, {bool autoPlay = true}) {
     final PlayInfo? playInfo = data.playerInfo.values.firstOrNull;
     if (playInfo != null) {
       http_model.Volume? volume;
@@ -626,9 +629,13 @@ class AudioController extends GetxController
         if (audios.isEmpty) {
           return;
         }
-        position.value = 0;
+        position.value = autoPlay ? 0 : (_start?.inSeconds ?? 0);
         final audio = audios.findTargetMedia((e) => e.id, cacheAudioQa);
-        _onOpenMedia(VideoUtils.getCdnUrl(audio.playUrls), volume: volume);
+        _onOpenMedia(
+          VideoUtils.getCdnUrl(audio.playUrls),
+          volume: volume,
+          autoPlay: autoPlay,
+        );
       } else if (playInfo.hasPlayUrl()) {
         final playUrl = playInfo.playUrl;
         final durls = playUrl.durl;
@@ -636,8 +643,12 @@ class AudioController extends GetxController
           return;
         }
         final durl = durls.first;
-        position.value = 0;
-        _onOpenMedia(VideoUtils.getCdnUrl(durl.playUrls), volume: volume);
+        position.value = autoPlay ? 0 : (_start?.inSeconds ?? 0);
+        _onOpenMedia(
+          VideoUtils.getCdnUrl(durl.playUrls),
+          volume: volume,
+          autoPlay: autoPlay,
+        );
       }
     }
   }
@@ -647,9 +658,11 @@ class AudioController extends GetxController
     String ua = Constants.userAgentApp,
     String? referer,
     http_model.Volume? volume,
+    bool autoPlay = true,
   }) async {
     await _initPlayerIfNeeded();
     if (player == null) return;
+    final startMs = _start?.inMilliseconds ?? 0;
     player!.setMediaHeader(
       userAgent: ua,
       // mpv cannot clear referer option
@@ -659,12 +672,23 @@ class AudioController extends GetxController
       Media(url, start: _start, extras: audioFilterExtras(volume)),
       play: false,
     );
-    await onPlay();
+    if (isClosed || player == null) return;
+    if (autoPlay) {
+      await onPlay();
+    } else {
+      // 进入时原视频未在播放：保持暂停、定位到传入起点并同步媒体会话暂停态
+      final livePosMs = player!.state.position.inMilliseconds;
+      position.value = (livePosMs > 0 ? livePosMs : startMs) ~/ 1000;
+      _playerStatus = .paused;
+      animController.value = 0;
+      _updatePlaybackState();
+    }
     _start = null;
   }
 
   PlayerStatus _playerStatus = .paused;
   void _updatePlaybackState({Duration? position, String? debugLabel}) {
+    if (player == null) return;
     videoPlayerServiceHandler?.onUpdateState(
       _playerStatus,
       false,

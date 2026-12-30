@@ -72,6 +72,9 @@ class AudioPage extends StatefulWidget {
     Duration? start,
     String? audioUrl,
     int? extraId,
+    // 进入听视频后首次打开流是否自动播放：默认 true 保持音频卡片/收藏等入口点开即播；
+    // 视频详情页「听音频/听视频」传入原视频实时播放状态，使暂停进入时也保持暂停。
+    bool autoPlay = true,
   }) {
     heroTag ??= Utils.makeHeroTag(oid);
     return Get.toNamed(
@@ -86,6 +89,7 @@ class AudioPage extends StatefulWidget {
         'start': ?start,
         'audioUrl': ?audioUrl,
         'extraId': ?extraId,
+        'autoPlay': autoPlay,
       },
     );
   }

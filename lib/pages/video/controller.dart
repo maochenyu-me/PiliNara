@@ -2297,16 +2297,23 @@ class VideoDetailController extends GetxController
         }
       } catch (_) {}
     }
+    // 听视频是否自动播放以「进入瞬间视频是否正在播放」为准，而非 autoPlayEnable 设置开关：
+    // 视频未播放时进入听视频只加载音频并停在当前进度，不自动开播；视频播放中进入则接续播放。
+    final isVideoPlaying = plPlayerController.playerStatus.isPlaying;
+    final currentVideoPos =
+        plPlayerController.videoPlayerController?.state.position ??
+        playedTime;
     _pendingAudioSyncPosition = null;
-    _acceptingAudioSync = _autoPlay.value;
+    _acceptingAudioSync = isVideoPlaying;
     AudioPage.toAudioPage(
       itemType: 1,
       id: id,
       oid: aid,
       subId: [cid.value],
       from: from,
-      heroTag: _autoPlay.value ? heroTag : null,
-      start: playedTime,
+      heroTag: isVideoPlaying ? heroTag : null,
+      start: currentVideoPos,
+      autoPlay: isVideoPlaying,
       audioUrl: audioUrl,
       extraId: extraId,
     );

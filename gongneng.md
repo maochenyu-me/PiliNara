@@ -1,5 +1,27 @@
 # 功能改动记录
 
+## 2026-12-30：修复视频未播放时进入听视频自动开播的问题
+
+### 问题原因
+
+- 视频详情页 `VideoDetailController.toAudioPage()` 判断跳转参数用的是 `_autoPlay.value`（`Pref.autoPlayEnable` 自动播放偏好开关，默认 true），而不是原视频当前的实时播放/暂停状态；同时把 `playedTime` 字段作为起点（该字段只在特定同步点更新，可能滞后于视频实时进度）。
+- `AudioController` 首次打开音频流 `_onOpenMedia` 末尾写死了 `await onPlay()`，无论原视频是否播放都会立即自动开播。
+
+### 修复规则
+
+- 从视频详情页进入「听音频/听视频」时，取原视频播放器实时状态 `plPlayerController.playerStatus.isPlaying` 和实时位置 `videoPlayerController?.state.position`：
+  - **原视频正在播放** → 进入听视频后自动接续播放，返回视频页时按已有逻辑恢复视频播放与同步位置。
+  - **原视频未播放（暂停/未开始）** → 进入听视频仅预加载音频流（`open(play: false)`，定位到当前视频位置），保持暂停不自动出声，播放按钮显示为待播放态，系统媒体会话状态同步为 `paused`；用户手动点击播放键再开始播放，返回视频页时原视频也保持暂停。
+- 从收藏、音频卡片、个人空间音频页等其他入口主动点击音频条目进入 `/audio` 时，`AudioPage.toAudioPage` 的 `autoPlay` 参数默认 `true`，保持原本点开即播行为不变；听视频页内手动切下一首/上一首/点选列表曲目仍按原逻辑播放所选曲目。
+- 同时给 `AudioController._updatePlaybackState` 补上 `player == null` 提前返回保护，避免播放列表先于播放器初始化返回时触发空指针。
+
+### 改动文件
+
+- `lib/pages/video/controller.dart`（`toAudioPage` 按原视频实时播放状态与实时位置传参）
+- `lib/pages/audio/view.dart`（`AudioPage.toAudioPage` 新增可选 `autoPlay` 参数，默认 `true`）
+- `lib/pages/audio/controller.dart`（首次加载链路传递 `initialAutoPlay`；`_onOpenMedia` 在非自动播放时不调用 `onPlay` 并同步暂停 UI/进度/媒体会话；`_updatePlaybackState` 空值保护）
+- `gongneng.md`（本记录）
+
 ## 2026-12-30：修复单耳模式与音效预设在 Android 内置 mpv 上提示“不支持”的问题
 
 ### 根因
