@@ -159,6 +159,8 @@ abstract final class SettingBoxKey {
       commentAiBlock = 'commentAiBlock',
       commentAiBlockStrength = 'commentAiBlockStrength',
       commentAiBlockReplyMode = 'commentAiBlockReplyMode',
+      // 听视频 KTV 模式（卡拉 OK 逐字歌词高亮，仅 Android 听视频页展示）
+      ktvMode = 'ktvMode',
       replyMinLevel = 'replyMinLevel',
       keepUpOwnerReply = 'keepUpOwnerReply',
       keepUpTopReply = 'keepUpTopReply',

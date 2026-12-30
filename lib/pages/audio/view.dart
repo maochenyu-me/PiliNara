@@ -109,6 +109,8 @@ class _AudioPageState extends State<AudioPage>
   late final AudioLyricsController _lyricsController;
   StreamSubscription<bool>? _lyricsVisibleSub;
   int _lastLyricTabIndex = 0;
+  // KTV 模式：当前是否停留在歌词 Tab（用于驱动卡拉 OK 扫色时钟）
+  final RxBool _isLyricsTabSelected = false.obs;
 
   @override
   void initState() {
@@ -165,6 +167,7 @@ class _AudioPageState extends State<AudioPage>
     final currentIndex = _tabController.index;
     if (currentIndex == _lastLyricTabIndex) return;
     _lastLyricTabIndex = currentIndex;
+    _isLyricsTabSelected.value = currentIndex == 1;
     if (currentIndex == 1) {
       _lyricsController.onLyricsTabEntered();
     } else {
@@ -249,10 +252,12 @@ class _AudioPageState extends State<AudioPage>
   Widget _buildAudioBody() {
     return Obx(() {
       final showLyricsTab = _lyricsController.showLyricsTab.value;
+      final isLyricsTabActive = _isLyricsTabSelected.value;
       final tabs = _buildLyricsTabBar(colorScheme);
       final lyricsView = AudioLyricsView(
         key: const ValueKey('audio_lyrics_view'),
         lyricsController: _lyricsController,
+        isActive: isLyricsTabActive,
       );
 
       if (isPortrait) {
@@ -760,6 +765,39 @@ class _AudioPageState extends State<AudioPage>
                   ),
                 ),
               ),
+              // KTV 模式：开启卡拉 OK 逐字歌词高亮；开启时关闭菜单并切到歌词 Tab，
+              // 关闭时仅退出扫色、不强制切换当前 Tab
+              Obx(() {
+                if (!_lyricsController.showLyricsTab.value) {
+                  return const SizedBox.shrink();
+                }
+                final ktvEnabled = _lyricsController.ktvModeEnabled.value;
+                void toggle(bool value) {
+                  _lyricsController.setKtvModeEnabled(value);
+                  if (value) {
+                    Get.back();
+                    _tabController.animateTo(1);
+                  }
+                }
+
+                return ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.mic_none, size: 20),
+                  title: const Text(
+                    'KTV 模式',
+                    style: TextStyle(fontSize: 14),
+                  ),
+                  subtitle: Text(
+                    ktvEnabled ? '卡拉 OK 逐字高亮已开启' : '卡拉 OK 逐字歌词高亮',
+                    style: TextStyle(fontSize: 12, color: colorScheme.outline),
+                  ),
+                  trailing: Switch(
+                    value: ktvEnabled,
+                    onChanged: toggle,
+                  ),
+                  onTap: () => toggle(!ktvEnabled),
+                );
+              }),
               // 歌词功能：当前分 P 有本地 LRC 时显示歌词校准入口（仅对 LRC 生效）
               Obx(
                 () =>

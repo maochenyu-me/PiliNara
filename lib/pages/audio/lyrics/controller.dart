@@ -14,11 +14,16 @@ import 'package:PiliPlus/models_new/video/video_play_info/subtitle.dart';
 import 'package:PiliPlus/pages/audio/controller.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/extension/string_ext.dart';
+import 'package:PiliPlus/utils/lyrics/karaoke_policy.dart';
 import 'package:PiliPlus/utils/lyrics/lrc_storage.dart';
 import 'package:PiliPlus/utils/lyrics/lyric_parser.dart';
+import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:collection/collection.dart' show IterableExtension;
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 
@@ -34,6 +39,16 @@ class AudioLyricsController {
 
   /// 当前分 P 是否存在本地 LRC（右上角「歌词校准」入口据此显示）
   final RxBool hasLocalLrc = false.obs;
+
+  // KTV 模式（卡拉 OK 逐字高亮）：全局持久化开关，默认关闭
+  late final RxBool ktvModeEnabled = Pref.ktvMode.obs;
+
+  // KTV 模式：当前播放状态与进度插值锚点（在 position 回调间隔内平滑推进）
+  final RxBool isPlaying = false.obs;
+  final Stopwatch _positionClock = Stopwatch();
+
+  /// KTV 模式：扫色时钟位置（毫秒，已扣当前来源偏移），视图逐帧读取
+  final ValueNotifier<int> karaokePosition = ValueNotifier<int>(0);
 
   final Rx<LyricsLoadStatus> status = LyricsLoadStatus.idle.obs;
   final RxList<LyricLine> lines = <LyricLine>[].obs;
@@ -74,8 +89,64 @@ class AudioLyricsController {
 
   void init() {
     audio.addPositionListener(_onPosition);
+    audio.addPlayingListener(_onPlaying);
+    isPlaying.value = audio.player?.state.playing ?? false;
+    if (isPlaying.value) _positionClock.start();
     _mediaSub = audio.lyricMediaKey.listen((_) => _onMediaChanged());
     _loadPrefsForCurrentMedia();
+  }
+
+  // KTV 模式：切换卡拉 OK 开关并写入设置项（随现有设置导出/导入）
+  void setKtvModeEnabled(bool value) {
+    if (ktvModeEnabled.value == value) return;
+    ktvModeEnabled.value = value;
+    GStorage.setting.put(SettingBoxKey.ktvMode, value);
+  }
+
+  void _onPlaying(bool playing) {
+    if (isPlaying.value == playing) return;
+    isPlaying.value = playing;
+    _syncPositionAnchor();
+  }
+
+  void _syncPositionAnchor([int? explicitMs]) {
+    _lastPositionMs =
+        explicitMs ??
+        audio.player?.state.position.inMilliseconds ??
+        _lastPositionMs;
+    _positionClock.reset();
+    if (isPlaying.value) {
+      _positionClock.start();
+    } else {
+      _positionClock.stop();
+    }
+    refreshKaraokePosition();
+  }
+
+  /// KTV 模式：当前歌词时间轴位置（毫秒，已扣掉对当前来源生效的偏移）。
+  /// smooth 为 true 时用 position 回调锚点 + 倍速插值做平滑扫色。
+  int karaokePositionMs({bool smooth = false}) {
+    final player = audio.player;
+    final playing = player?.state.playing ?? false;
+    final int rawPosition;
+    if (smooth && playing && player != null) {
+      rawPosition = KaraokePolicy.interpolatePositionMs(
+        anchorPositionMs: _lastPositionMs,
+        elapsedMs: _positionClock.elapsedMilliseconds,
+        rate: player.state.rate,
+        playing: true,
+        durationMs: player.state.duration.inMilliseconds,
+      );
+    } else {
+      rawPosition = _lastPositionMs;
+    }
+    final lookupMs = rawPosition - _effectiveOffsetMs;
+    return lookupMs < 0 ? 0 : lookupMs;
+  }
+
+  /// KTV 模式：刷新对外暴露的扫色位置（播放中按倍速插值，暂停/seek 用精确锚点）
+  void refreshKaraokePosition({bool smooth = false}) {
+    karaokePosition.value = karaokePositionMs(smooth: smooth);
   }
 
   void onLyricsTabEntered() {
@@ -534,7 +605,7 @@ class AudioLyricsController {
       line.startMs,
       _effectiveOffsetMs,
     );
-    _lastPositionMs = targetMs;
+    _syncPositionAnchor(targetMs);
     _refreshActiveIndex();
     unawaited(audio.onSeek(Duration(milliseconds: targetMs)));
   }
@@ -552,23 +623,36 @@ class AudioLyricsController {
   }
 
   void _onPosition(Duration position) {
-    _lastPositionMs = position.inMilliseconds;
-    _refreshActiveIndex();
+    isPlaying.value = audio.player?.state.playing ?? false;
+    _syncPositionAnchor(position.inMilliseconds);
+    _refreshActiveIndex(allowHysteresis: true);
   }
 
-  void _refreshActiveIndex({bool forcePositionRead = false}) {
-    if (forcePositionRead && audio.player != null) {
-      _lastPositionMs = audio.player!.state.position.inMilliseconds;
+  void _refreshActiveIndex({
+    bool forcePositionRead = false,
+    bool allowHysteresis = false,
+  }) {
+    if (forcePositionRead) {
+      _syncPositionAnchor(
+        audio.player?.state.position.inMilliseconds ?? _lastPositionMs,
+      );
     }
     if (lines.isEmpty) {
       if (activeIndex.value != -1) activeIndex.value = -1;
       return;
     }
-    final next = LyricParser.activeIndexFor(
-      lines,
-      _lastPositionMs,
-      offsetMs: _effectiveOffsetMs,
-    );
+    final next = allowHysteresis
+        ? LyricParser.stableActiveIndexFor(
+            lines,
+            _lastPositionMs,
+            offsetMs: _effectiveOffsetMs,
+            previousIndex: activeIndex.value,
+          )
+        : LyricParser.activeIndexFor(
+            lines,
+            _lastPositionMs,
+            offsetMs: _effectiveOffsetMs,
+          );
     if (next != activeIndex.value) activeIndex.value = next;
   }
 
@@ -590,7 +674,10 @@ class AudioLyricsController {
 
   void dispose() {
     _flushPendingOffset();
+    _positionClock.stop();
+    karaokePosition.dispose();
     audio.removePositionListener(_onPosition);
+    audio.removePlayingListener(_onPlaying);
     unawaited(_mediaSub?.cancel());
     _bodyCancelToken?.cancel();
   }

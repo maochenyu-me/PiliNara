@@ -979,6 +979,10 @@ abstract final class Pref {
         ),
       );
 
+  // 听视频 KTV 模式：全局记忆，默认关闭，随设置导出/导入
+  static bool get ktvMode =>
+      _setting.get(SettingBoxKey.ktvMode, defaultValue: false);
+
   static int get replyMinLevel =>
       _setting.get(SettingBoxKey.replyMinLevel, defaultValue: 0);
 

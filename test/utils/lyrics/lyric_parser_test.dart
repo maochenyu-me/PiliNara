@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:PiliPlus/models/common/lyrics/lyric_line.dart';
 import 'package:PiliPlus/models/common/lyrics/lyric_source.dart';
+import 'package:PiliPlus/utils/lyrics/karaoke_policy.dart';
 import 'package:PiliPlus/utils/lyrics/lyric_parser.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -63,9 +64,53 @@ void main() {
         'bad',
       ]);
       expect(lines, [
-        const LyricLine(startMs: 125, text: '第一句'),
-        const LyricLine(startMs: 2500, text: '第二句'),
+        const LyricLine(startMs: 125, text: '第一句', endMs: 1000),
+        const LyricLine(startMs: 2500, text: '第二句', endMs: 4000),
       ]);
+    });
+
+    test('解析增强 LRC 行内词级标签并剥离标签文本', () {
+      final lines = LyricParser.parseLrc(
+        '[00:10.00]<00:10.00>你<00:10.50>好<00:11.00>世界<00:12.00>',
+      );
+      expect(lines.length, 1);
+      final line = lines.single;
+      expect(line.startMs, 10000);
+      expect(line.endMs, 12000);
+      expect(line.text, '你好世界');
+      expect(line.spans, [
+        const LyricSpan(text: '你', startMs: 10000, endMs: 10500),
+        const LyricSpan(text: '好', startMs: 10500, endMs: 11000),
+        const LyricSpan(text: '世界', startMs: 11000, endMs: 12000),
+      ]);
+    });
+
+    test('增强 LRC 的 offset 同时作用于词级 span 与行尾结束时间', () {
+      final lines = LyricParser.parseLrc(
+        '[offset:100]\n[00:01.00]<00:01.00>Hello <00:01.50>world',
+      );
+      final line = lines.single;
+      expect(line.startMs, 1100);
+      expect(line.endMs, isNull);
+      expect(line.spans, [
+        const LyricSpan(text: 'Hello ', startMs: 1100, endMs: 1600),
+        const LyricSpan(text: 'world', startMs: 1600),
+      ]);
+
+      final withEnd = LyricParser.parseLrc(
+        '[00:01.00]<00:01.00>Hi<00:02.00>',
+      ).single;
+      expect(withEnd.endMs, 2000);
+      expect(withEnd.spans.single.endMs, 2000);
+    });
+
+    test('带尾随无时间词的词级标签不设置行尾结束时间', () {
+      final line = LyricParser.parseLrc(
+        '[00:01.00]<00:01.00>Hello <00:02.00>world',
+      ).single;
+      expect(line.text, 'Hello world');
+      expect(line.endMs, isNull);
+      expect(line.spans.last.endMs, isNull);
     });
 
     test('空 body 返回空列表', () {
@@ -120,6 +165,155 @@ void main() {
       expect(LyricParser.seekPositionForLine(1000, -3000), 0);
       expect(LyricParser.clampOffsetMs(15000), 10000);
       expect(LyricParser.clampOffsetMs(-15000), -10000);
+    });
+
+    test('向后迟滞：小幅回退保持当前句，大步回退立即切句', () {
+      final stable = LyricParser.stableActiveIndexFor(
+        lines,
+        2950,
+        offsetMs: 0,
+        previousIndex: 1,
+      );
+      expect(stable, 1);
+      final jumpedBack = LyricParser.stableActiveIndexFor(
+        lines,
+        2500,
+        offsetMs: 0,
+        previousIndex: 1,
+      );
+      expect(jumpedBack, 0);
+      final forward = LyricParser.stableActiveIndexFor(
+        lines,
+        3100,
+        offsetMs: 0,
+        previousIndex: 0,
+      );
+      expect(forward, 1);
+    });
+  });
+
+  group('KaraokePolicy', () {
+    test('CJK 逐字、拉丁按词拆分且拼接后与原文完全一致', () {
+      const text = 'Hello world 你好\n世界';
+      final units = KaraokePolicy.splitPlainLineToUnits(text);
+      expect(units.join(), text);
+      expect(units, ['Hello ', 'world ', '你', '好\n', '世', '界']);
+    });
+
+    test('纯文本行按行时长均分，结束时间不超过下一句起点', () {
+      final lines = LyricParser.parseLrc('[00:00.00]你好\n[00:02.00]再见');
+      final words = KaraokePolicy.wordsForLine(lines, 0);
+      expect(words.map((w) => w.text).join(), '你好');
+      expect(words.length, 2);
+      expect(words[0].startMs, 0);
+      expect(words[0].endMs, 1000);
+      expect(words[1].startMs, 1000);
+      expect(words[1].endMs, 2000);
+      // 最后一句没有下一句，兜底 4 秒均分。
+      final last = KaraokePolicy.wordsForLine(lines, 1);
+      expect(last.first.startMs, 2000);
+      expect(last.first.endMs, 4000);
+    });
+
+    test('双语同时间戳共享下一句起点，不产生 1ms 时长', () {
+      final lines = LyricParser.parseLrc(
+        '[00:00.00]原文\n[00:00.00]译文\n[00:04.00]下一句',
+      );
+      expect(KaraokePolicy.effectiveLineEndMs(lines, 0), 4000);
+      expect(KaraokePolicy.effectiveLineEndMs(lines, 1), 4000);
+      final words = KaraokePolicy.wordsForLine(lines, 0);
+      expect(words.map((w) => w.text).join(), '原文');
+      expect(words.last.endMs, 4000);
+    });
+
+    test('字幕显式 to 作为行结束，但被下一句起点截断', () {
+      final lines = [
+        const LyricLine(startMs: 1000, endMs: 2500, text: '你好'),
+        const LyricLine(startMs: 2000, text: '下一句'),
+      ];
+      expect(KaraokePolicy.effectiveLineEndMs(lines, 0), 2000);
+      final words = KaraokePolicy.wordsForLine(lines, 0);
+      expect(words.length, 2);
+      expect(words[0].endMs, 1500);
+      expect(words[1].endMs, 2000);
+    });
+
+    test('词级 spans 被归一化到行内，超出部分被下一段或下一句截断', () {
+      final line = LyricParser.parseLrc(
+        '[00:00.00]<00:00.00>你<00:01.00>好<00:01.50>',
+      ).single;
+      final words = KaraokePolicy.wordsForLine([line], 0);
+      expect(words.map((w) => w.text).join(), '你好');
+      expect(words[0], const KaraokeWord(text: '你', startMs: 0, endMs: 1000));
+      expect(
+        words[1],
+        const KaraokeWord(text: '好', startMs: 1000, endMs: 1500),
+      );
+    });
+
+    test('扫色进度、字符透明度与 BiliPai 公式一致', () {
+      expect(KaraokePolicy.sweepProgress(1000, 2000, 1500), 0.5);
+      expect(KaraokePolicy.sweepProgress(1000, 2000, 500), 0.0);
+      expect(KaraokePolicy.sweepProgress(1000, 2000, 2500), 1.0);
+      expect(KaraokePolicy.sweepProgress(1000, 1000, 1000), 1.0);
+      expect(KaraokePolicy.sweepProgress(1000, 1000, 999), 0.0);
+
+      expect(KaraokePolicy.charHighlightAlpha(0, 4, 0.0), 0.38);
+      expect(KaraokePolicy.charHighlightAlpha(3, 4, 1.0), 1.0);
+      // progress=0.375 时第 2 个字正好处于过渡中点：0.38 + 0.62 * 0.5 = 0.69
+      expect(
+        KaraokePolicy.charHighlightAlpha(1, 4, 0.375),
+        closeTo(0.69, 1e-9),
+      );
+    });
+
+    test('连续同透明度合并为少量 runs 且文本完整', () {
+      final words = [
+        const KaraokeWord(text: '你', startMs: 0, endMs: 1000),
+        const KaraokeWord(text: '好', startMs: 1000, endMs: 2000),
+        const KaraokeWord(text: '世界', startMs: 2000, endMs: 4000),
+      ];
+      // 2500ms：你、好已唱完，世界进行到 25%（'世' 半亮，'界' 未唱）
+      final runs = KaraokePolicy.runsForWords(words, 2500);
+      expect(runs.map((r) => r.text).join(), '你好世界');
+      expect(runs.length, 3);
+      expect(runs[0], const KaraokeRun(text: '你好', alpha: 1.0));
+      expect(runs[1].text, '世');
+      expect(runs[1].alpha, closeTo(0.69, 1e-9));
+      expect(runs[2].text, '界');
+      expect(runs[2].alpha, 0.38);
+    });
+
+    test('位置插值按倍速前进并夹紧到时长', () {
+      expect(
+        KaraokePolicy.interpolatePositionMs(
+          anchorPositionMs: 1000,
+          elapsedMs: 500,
+          rate: 1.5,
+          playing: true,
+          durationMs: 5000,
+        ),
+        1750,
+      );
+      expect(
+        KaraokePolicy.interpolatePositionMs(
+          anchorPositionMs: 4900,
+          elapsedMs: 500,
+          rate: 2.0,
+          playing: true,
+          durationMs: 5000,
+        ),
+        5000,
+      );
+      expect(
+        KaraokePolicy.interpolatePositionMs(
+          anchorPositionMs: 1200,
+          elapsedMs: 500,
+          rate: 1.5,
+          playing: false,
+        ),
+        1200,
+      );
     });
   });
 

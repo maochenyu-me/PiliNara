@@ -85,6 +85,8 @@ class AudioController extends GetxController
   // 歌词功能：当前媒体标识（aid:cid:itemType），切歌 / 切分 P 时刷新歌词页
   final RxString lyricMediaKey = ''.obs;
   final Set<void Function(Duration)> _positionListeners = {};
+  // 歌词功能（KTV 模式）：播放/暂停状态回调，用于驱动扫色时钟启停
+  final Set<void Function(bool)> _playingListeners = {};
 
   /// 歌词功能：当前 cid（多 P 时取当前分 P 的 subId）
   int get currentCidForLyrics =>
@@ -99,6 +101,13 @@ class AudioController extends GetxController
 
   void removePositionListener(void Function(Duration) listener) =>
       _positionListeners.remove(listener);
+
+  // 歌词功能（KTV 模式）：注册播放/暂停状态回调
+  void addPlayingListener(void Function(bool) listener) =>
+      _playingListeners.add(listener);
+
+  void removePlayingListener(void Function(bool) listener) =>
+      _playingListeners.remove(listener);
 
   void _syncLyricMediaKey() {
     lyricMediaKey.value = '${oid.toInt()}:$currentCidForLyrics:$itemType';
@@ -501,6 +510,12 @@ class AudioController extends GetxController
         this.duration.value = duration.inSeconds;
       }),
       stream.playing.listen((playing) {
+        // 歌词功能（KTV 模式）：把播放状态分发给卡拉 OK 时钟
+        if (_playingListeners.isNotEmpty) {
+          for (final listener in List.of(_playingListeners)) {
+            listener(playing);
+          }
+        }
         if (playing) {
           animController.forward();
           _playerStatus = .playing;
@@ -919,6 +934,7 @@ class AudioController extends GetxController
     _subscriptions?.clear();
     _subscriptions = null;
     _positionListeners.clear();
+    _playingListeners.clear();
     player?.dispose();
     player = null;
     animController.dispose();

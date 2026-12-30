@@ -3,9 +3,13 @@ import 'dart:async';
 import 'dart:math' show min;
 
 import 'package:PiliPlus/common/widgets/dialog/dialog.dart';
+import 'package:PiliPlus/models/common/lyrics/lyric_line.dart';
 import 'package:PiliPlus/models/common/lyrics/lyric_source.dart';
 import 'package:PiliPlus/pages/audio/lyrics/controller.dart';
+import 'package:PiliPlus/utils/lyrics/karaoke_policy.dart';
 import 'package:PiliPlus/utils/lyrics/lyric_parser.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -13,20 +17,30 @@ class AudioLyricsView extends StatefulWidget {
   const AudioLyricsView({
     super.key,
     required this.lyricsController,
+    required this.isActive,
   });
 
   final AudioLyricsController lyricsController;
+
+  /// 当前是否停留在歌词 Tab（用于开启/暂停 KTV 扫色时钟）
+  final bool isActive;
 
   @override
   State<AudioLyricsView> createState() => _AudioLyricsViewState();
 }
 
 class _AudioLyricsViewState extends State<AudioLyricsView>
-    with AutomaticKeepAliveClientMixin<AudioLyricsView> {
+    with
+        AutomaticKeepAliveClientMixin<AudioLyricsView>,
+        TickerProviderStateMixin {
   final ScrollController _scrollController = ScrollController();
   final Map<int, GlobalKey> _itemKeys = {};
   StreamSubscription<int>? _activeSub;
   StreamSubscription<int>? _revisionSub;
+  StreamSubscription<bool>? _ktvSub;
+  StreamSubscription<bool>? _playingSub;
+  StreamSubscription<int>? _offsetSub;
+  Ticker? _karaokeTicker;
   Timer? _resumeTimer;
   bool _userDragging = false;
   int _lastGroupStart = -999;
@@ -39,6 +53,7 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
   @override
   void initState() {
     super.initState();
+    _karaokeTicker = createTicker(_onKaraokeTick);
     _activeSub = _c.activeIndex.listen((_) => _scheduleScrollToActive());
     _revisionSub = _c.lyricsRevision.listen((_) {
       _itemKeys.clear();
@@ -47,21 +62,64 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
         if (mounted && !_userDragging) _scrollToActive(force: true);
       });
     });
+    // KTV 模式：开关 / 播放状态 / 偏移变化时同步扫色时钟与当前位置
+    _ktvSub = _c.ktvModeEnabled.listen((_) => _syncKaraokeTicker());
+    _playingSub = _c.isPlaying.listen((_) => _syncKaraokeTicker());
+    _offsetSub = _c.offsetMs.listen((_) {
+      if (_c.ktvModeEnabled.value) {
+        _c.refreshKaraokePosition(smooth: _c.isPlaying.value);
+      }
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _c.status.value == LyricsLoadStatus.idle) {
+      if (!mounted) return;
+      if (_c.status.value == LyricsLoadStatus.idle) {
         unawaited(_c.ensureLoaded());
       }
+      _syncKaraokeTicker();
     });
   }
 
   @override
+  void didUpdateWidget(covariant AudioLyricsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActive != widget.isActive) {
+      _syncKaraokeTicker();
+    }
+  }
+
+  @override
   void dispose() {
+    _karaokeTicker?.dispose();
     _resumeTimer?.cancel();
     unawaited(_activeSub?.cancel());
     unawaited(_revisionSub?.cancel());
+    unawaited(_ktvSub?.cancel());
+    unawaited(_playingSub?.cancel());
+    unawaited(_offsetSub?.cancel());
     _scrollController.dispose();
     super.dispose();
   }
+
+  // KTV 模式：只在歌词页可见且 KTV 开启、正在播放时运行逐帧扫色时钟
+  void _syncKaraokeTicker() {
+    if (!mounted) return;
+    final ticker = _karaokeTicker;
+    if (ticker == null) return;
+    final shouldRun =
+        widget.isActive &&
+        _c.ktvModeEnabled.value &&
+        _c.isPlaying.value &&
+        _c.lines.isNotEmpty;
+    if (shouldRun) {
+      _c.refreshKaraokePosition(smooth: true);
+      if (!ticker.isActive) ticker.start();
+    } else {
+      if (ticker.isActive) ticker.stop();
+      _c.refreshKaraokePosition(smooth: _c.isPlaying.value);
+    }
+  }
+
+  void _onKaraokeTick(Duration _) => _c.refreshKaraokePosition(smooth: true);
 
   int get _activeGroupStart {
     final lines = _c.lines;
@@ -426,6 +484,7 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
       final status = _c.status.value;
       final active = _c.activeIndex.value;
       final revision = _c.lyricsRevision.value;
+      final ktvEnabled = _c.ktvModeEnabled.value;
       final lines = _c.lines;
 
       if (status == LyricsLoadStatus.loading ||
@@ -565,20 +624,32 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
                         horizontal: 8,
                         vertical: 6,
                       ),
-                      child: Text(
-                        line.text,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: highlighted ? 18 : 15,
-                          height: 1.45,
-                          fontWeight: highlighted
-                              ? FontWeight.w700
-                              : FontWeight.w400,
-                          color: highlighted
-                              ? colorScheme.primary
-                              : colorScheme.onSurfaceVariant,
-                        ),
-                      ),
+                      // KTV 模式：当前句改为卡拉 OK 逐字扫色（未唱低透明、已唱高亮）
+                      child: highlighted && ktvEnabled
+                          ? _KaraokeLyricText(
+                              key: ValueKey('karaoke_${revision}_$index'),
+                              lines: lines,
+                              index: index,
+                              positionListenable: _c.karaokePosition,
+                              color: colorScheme.primary,
+                              fontSize: 18,
+                              lineHeight: 1.45,
+                              textAlign: TextAlign.center,
+                            )
+                          : Text(
+                              line.text,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: highlighted ? 18 : 15,
+                                height: 1.45,
+                                fontWeight: highlighted
+                                    ? FontWeight.w700
+                                    : FontWeight.w400,
+                                color: highlighted
+                                    ? colorScheme.primary
+                                    : colorScheme.onSurfaceVariant,
+                              ),
+                            ),
                     ),
                   ),
                 );
@@ -610,6 +681,80 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
               mainAxisAlignment: MainAxisAlignment.center,
               children: children,
             ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+// KTV 模式当前句渲染：按扫色进度把文本拆成少量同透明度 runs，
+// 用 ValueListenableBuilder 只重建这一句，避免整页歌词逐帧刷新。
+class _KaraokeLyricText extends StatefulWidget {
+  const _KaraokeLyricText({
+    super.key,
+    required this.lines,
+    required this.index,
+    required this.positionListenable,
+    required this.color,
+    required this.fontSize,
+    required this.lineHeight,
+    required this.textAlign,
+  });
+
+  final List<LyricLine> lines;
+  final int index;
+  final ValueListenable<int> positionListenable;
+  final Color color;
+  final double fontSize;
+  final double lineHeight;
+  final TextAlign textAlign;
+
+  @override
+  State<_KaraokeLyricText> createState() => _KaraokeLyricTextState();
+}
+
+class _KaraokeLyricTextState extends State<_KaraokeLyricText> {
+  List<KaraokeWord>? _words;
+
+  @override
+  void initState() {
+    super.initState();
+    _words = KaraokePolicy.wordsForLine(widget.lines, widget.index);
+  }
+
+  @override
+  void didUpdateWidget(covariant _KaraokeLyricText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.lines != widget.lines || oldWidget.index != widget.index) {
+      _words = KaraokePolicy.wordsForLine(widget.lines, widget.index);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final words = _words ?? const <KaraokeWord>[];
+    return ValueListenableBuilder<int>(
+      valueListenable: widget.positionListenable,
+      builder: (context, positionMs, _) {
+        final runs = KaraokePolicy.runsForWords(words, positionMs);
+        return Text.rich(
+          TextSpan(
+            children: [
+              for (final run in runs)
+                TextSpan(
+                  text: run.text,
+                  style: TextStyle(
+                    color: widget.color.withValues(alpha: run.alpha),
+                  ),
+                ),
+            ],
+          ),
+          textAlign: widget.textAlign,
+          style: TextStyle(
+            fontSize: widget.fontSize,
+            height: widget.lineHeight,
+            fontWeight: FontWeight.w700,
           ),
         );
       },

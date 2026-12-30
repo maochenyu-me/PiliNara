@@ -33,8 +33,14 @@ abstract final class LyricParser {
     caseSensitive: false,
   );
 
+  // 增强 LRC 的行内词级时间标签 <mm:ss.xx> / <mm:ss.xxx>；支持 1~6 位小数（高精度取前 3 位毫秒）
+  static final RegExp _spanTag = RegExp(
+    r'<(\d+):(\d{1,2})(?:\.(\d{1,6}))?>',
+  );
+
   /// 解析 LRC 文本。支持多时间标签、1~3 位毫秒、简繁通用标签；
-  /// 文件自带的 [offset:±ms] 会叠加到每句时间轴（正数延后该文件的时间轴）。
+  /// 增强 LRC 的行内 <mm:ss.xx> 标签解析为词级 spans（行尾最后的标签作为行结束时间）；
+  /// 文件自带的 [offset:±ms] 会叠加到行与词级时间轴（正数延后该文件的时间轴）。
   static List<LyricLine> parseLrc(String raw) {
     if (raw.isEmpty) return const [];
     var text = raw;
@@ -65,11 +71,20 @@ abstract final class LyricParser {
       if (content.isEmpty) continue;
 
       for (final start in starts) {
+        final lineStartMs = math.max(0, start + builtinOffsetMs);
+        final parsed = _parseInlineSpans(content, lineStartMs, builtinOffsetMs);
+        if (parsed.text.trim().isEmpty) continue;
         entries.add((
           index: entries.length,
           line: LyricLine(
-            startMs: math.max(0, start + builtinOffsetMs),
-            text: content,
+            startMs: lineStartMs,
+            text: parsed.text,
+            endMs:
+                parsed.explicitEndMs != null &&
+                    parsed.explicitEndMs! > lineStartMs
+                ? parsed.explicitEndMs
+                : null,
+            spans: parsed.spans,
           ),
         ));
       }
@@ -82,6 +97,63 @@ abstract final class LyricParser {
     return entries.map((e) => e.line).toList(growable: false);
   }
 
+  /// 解析单行内的增强 LRC 词级标签。
+  /// 返回的 spans 中最后一段可能没有结束时间（由卡拉 OK 策略用行结束时间补齐）。
+  static ({String text, List<LyricSpan> spans, int? explicitEndMs})
+  _parseInlineSpans(String content, int lineStartMs, int builtinOffsetMs) {
+    final matches = _spanTag.allMatches(content).toList(growable: false);
+    if (matches.isEmpty) {
+      return (text: content, spans: const [], explicitEndMs: null);
+    }
+    final spans = <LyricSpan>[];
+    final buffer = StringBuffer();
+    var cursor = 0;
+    var currentStart = lineStartMs;
+    for (final match in matches) {
+      final segment = content.substring(cursor, match.start);
+      final rawTimestamp = _spanTagToMs(match);
+      final timestamp = rawTimestamp == null
+          ? currentStart
+          : math.max(0, rawTimestamp + builtinOffsetMs);
+      final effectiveTs = math.max(currentStart, timestamp);
+      if (segment.isNotEmpty) {
+        spans.add(
+          LyricSpan(
+            text: segment,
+            startMs: currentStart,
+            endMs: effectiveTs,
+          ),
+        );
+        buffer.write(segment);
+      }
+      currentStart = effectiveTs;
+      cursor = match.end;
+    }
+    final tail = content.substring(cursor);
+    if (tail.isNotEmpty) {
+      spans.add(LyricSpan(text: tail, startMs: currentStart));
+      buffer.write(tail);
+    }
+    final lastMatch = matches.last;
+    final explicitEnd = lastMatch.end == content.length ? currentStart : null;
+    return (
+      text: buffer.toString(),
+      spans: spans,
+      explicitEndMs: explicitEnd,
+    );
+  }
+
+  static int? _spanTagToMs(RegExpMatch match) {
+    final minutes = int.tryParse(match.group(1)!);
+    final seconds = int.tryParse(match.group(2)!);
+    if (minutes == null || seconds == null) return null;
+    final fraction = match.group(3) ?? '';
+    final millis = fraction.isEmpty
+        ? 0
+        : int.parse('${fraction}000'.substring(0, 3));
+    return minutes * 60 * 1000 + seconds * 1000 + millis;
+  }
+
   /// 把 B 站字幕 body（`from`/`to` 秒 + `content`）转为统一歌词行列表。
   static List<LyricLine> fromSubtitleBody(List<dynamic>? body) {
     if (body == null || body.isEmpty) return const [];
@@ -89,20 +161,18 @@ abstract final class LyricParser {
     for (var i = 0; i < body.length; i++) {
       final item = body[i];
       if (item is! Map) continue;
-      final fromRaw = item['from'];
-      final from = switch (fromRaw) {
-        num() => fromRaw.toDouble(),
-        String() => double.tryParse(fromRaw),
-        _ => null,
-      };
-      if (from == null || from.isNaN || from.isInfinite) continue;
+      final from = _secondsValue(item['from']);
+      if (from == null) continue;
       final content = item['content']?.toString().trim() ?? '';
       if (content.isEmpty) continue;
+      final startMs = math.max(0, (from * 1000).round());
+      final to = _secondsValue(item['to']);
       entries.add((
         index: i,
         line: LyricLine(
-          startMs: math.max(0, (from * 1000).round()),
+          startMs: startMs,
           text: content,
+          endMs: to != null ? math.max(startMs, (to * 1000).round()) : null,
         ),
       ));
     }
@@ -111,6 +181,16 @@ abstract final class LyricParser {
       return byTime != 0 ? byTime : a.index.compareTo(b.index);
     });
     return entries.map((e) => e.line).toList(growable: false);
+  }
+
+  static double? _secondsValue(Object? raw) {
+    final value = switch (raw) {
+      num() => raw.toDouble(),
+      String() => double.tryParse(raw),
+      _ => null,
+    };
+    if (value == null || value.isNaN || value.isInfinite) return null;
+    return value;
   }
 
   /// 返回当前应高亮的最后一句歌词下标；早于第一句时返回 -1。
@@ -137,6 +217,27 @@ abstract final class LyricParser {
       }
     }
     return lo;
+  }
+
+  /// 带向后迟滞的当前句下标：位置小幅回退时不立刻跳回上一句，避免抖动；
+  /// 向前进或回退幅度超过迟滞窗口时立即切换（对齐 BiliPai 220ms 迟滞）。
+  static int stableActiveIndexFor(
+    List<LyricLine> lines,
+    int positionMs, {
+    int offsetMs = 0,
+    int previousIndex = -1,
+    int backwardHysteresisMs = 220,
+  }) {
+    final raw = activeIndexFor(lines, positionMs, offsetMs: offsetMs);
+    if (lines.isEmpty || previousIndex < 0 || previousIndex >= lines.length) {
+      return raw;
+    }
+    if (raw >= previousIndex) return raw;
+    final lookupMs = positionMs - offsetMs;
+    final previousStart = lines[previousIndex].startMs;
+    return lookupMs + backwardHysteresisMs >= previousStart
+        ? previousIndex
+        : raw;
   }
 
   /// 同一时间戳可能有多句（双语歌词），返回该时间戳组的首句下标。
