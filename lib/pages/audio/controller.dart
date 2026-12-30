@@ -286,7 +286,7 @@ class AudioController extends GetxController
     final ok = await MonoAudio.setEnabled(player, value);
     if (!ok) {
       SmartDialog.showToast(
-        value ? '当前音频环境不支持单耳混音滤镜' : '关闭单耳模式失败，请重试',
+        value ? '当前音频内核不支持开启单耳模式，请重试' : '关闭单耳模式失败，请重试',
       );
       return;
     }

@@ -55,7 +55,7 @@ void main() {
       expect(AudioDspPreset.fromStorageKey(null), AudioDspPreset.off);
     });
 
-    test('每条滤镜参数单独成 lavfi、无分隔逗号、标签落在受管列表内', () {
+    test('每条滤镜参数单独成 lavfi、无逗号，且只用 Android 内核已编译的滤镜', () {
       for (final preset in AudioDspPreset.values) {
         if (preset == AudioDspPreset.off) {
           expect(preset.filters, isEmpty);
@@ -68,9 +68,13 @@ void main() {
           expect(filter, contains(':lavfi=['));
           final label = filter.split(':').first;
           expect(labels.add(label), true, reason: '$preset 标签重复: $label');
+          expect(AudioDspPreset.allLabels, contains(label));
+          // 防止引入 Android libmpv 未编译的 pan/highpass/acompressor/bass/treble 等滤镜
+          final filterName = AudioDspPreset.filterNameOf(filter);
           expect(
-            AudioDspPreset.allLabels,
-            contains(label),
+            AudioDspPreset.androidCompiledFilters,
+            contains(filterName),
+            reason: '$preset 使用了 Android 内核未确认编译的滤镜: $filterName',
           );
         }
         expect(

@@ -1,5 +1,32 @@
 # 功能改动记录
 
+## 2026-12-30：修复单耳模式与音效预设在 Android 内置 mpv 上提示“不支持”的问题
+
+### 根因
+
+- 安卓内置的 `libmpv.so` 编译 ffmpeg 时裁剪了 libavfilter 滤镜集合。从 APK 内 `lib/arm64-v8a/libmpv.so` 的 ELF 指针/重定位表解析并与 `--af=help` 全表求交集，实际仅注册了 15 个音频相关滤镜：`alimiter`、`anull`、`aresample`、`concat`、`drop`、`dynaudnorm`、`equalizer`、`format`、`lavcac3enc`、`lavfi`、`loudnorm`、`replaygain`、`scaletempo`、`scaletempo2`、`volume`（含 mpv 原生项）。
+- **单耳模式**：原实现用了 `lavfi=[pan=stereo|c0=...|c1=...]`，而 `pan` 滤镜**未编译进安卓 libmpv**，在安卓上 `af add` 失败返回负值（`commandWithResult` 走 `mpv_command_async` 返回 libmpv 状态码），触发兜底 toast「当前音频环境不支持单耳混音滤镜」。桌面版 mpv 未裁剪 `pan` 所以桌面语法测试能通过，问题只在安卓内核滤镜白名单差异。
+- **音效预设**：第 2 包原预设包含 `highpass`、`acompressor`、`bass`、`treble` 等同样未编进安卓内核的滤镜，在安卓上切换音效也会失败回滚。
+
+### 修复方案（已在本地 mpv 用真实音频 PCM 输出与 `commandv` 验证）
+
+- **单耳模式**改用 mpv **原生 `format` 滤镜** `@pilinara_mono:format=channels=mono`（`format` 是 mpv 内置滤镜，安卓必定有，不经过 lavfi 图）。已用左 10000/右 0 的 DC 测试信号实测：降单声道后经 mpv 输出转 stereo 左右两耳均值均为 5000（即 `(L+R)/2` 混音正确）；用左右不同频率正弦测试验证左右声道样本最大差为 **0**（两耳信号完全一致、不漏一侧声音）。`MonoAudio` 改为幂等同步：开启时对同名 label `af add`（mpv 同 label 原地替换，切歌/重开流安全自愈），关闭时 `af remove`。
+- **音效预设**三档全部改为只用安卓确认编译了的 `equalizer`（多段 EQ 削减/增强）与 `alimiter`（`limit` + `level=0` 关闭自动增益，防爆音/防削波）：
+  - 夜间人声：120Hz -4dB、300Hz -2dB、3000Hz +3dB、6000Hz +1.5dB，`alimiter limit=0.85`。
+  - 通勤人声：100Hz -6dB、220Hz -3dB、1800Hz +3dB、3800Hz +3.5dB，`alimiter limit=0.9`。
+  - 低频通透：80Hz +3.5dB、250Hz -1dB、7000Hz +2dB，`alimiter limit=0.92`。
+  - 已用 `mp.commandv('af','add',...)` 实测三档挂载、`off` 清理（`af` 列表为空）、切档移除全部通过。
+- 新增防回归单测：断言单耳参数不含 `pan`/`lavfi` 且使用 `format=channels=mono`；断言所有音效预设滤镜名都在 `AudioDspPreset.androidCompiledFilters`（`{'equalizer', 'alimiter'}`）白名单内。
+- 调整单耳失败 toast 文案为「当前音频内核不支持开启单耳模式，请重试」（准确描述内核挂载失败而非手机环境）。
+
+### 改动文件
+
+- `lib/utils/mono_audio.dart`（单耳改用原生 `format=channels=mono` 与幂等同步）
+- `lib/models/common/audio_dsp_preset.dart`（音效预设改为仅 `equalizer` + `alimiter`，新增滤镜白名单与解析工具）
+- `lib/pages/audio/controller.dart`（单耳失败提示文案精确化）
+- `test/utils/audio/pack1_policy_test.dart`、`test/utils/audio/pack2_policy_test.dart`（更新并加强防回归断言）
+- `gongneng.md`（本记录）
+
 ## 2026-12-30：听视频第 3 包（在线歌词手动搜索 + 翻译/罗马音 + 缓存与独立校准）
 
 ### 改动功能

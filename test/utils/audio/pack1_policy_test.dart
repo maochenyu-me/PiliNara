@@ -99,11 +99,12 @@ void main() {
     });
   });
 
-  test('单耳 pan 滤镜参数为左右声道各取一半，且不含 mpv af 分隔逗号', () {
-    expect(MonoAudio.panFilterArg, contains('@pilinara_mono:lavfi='));
-    expect(MonoAudio.panFilterArg, contains('c0=0.5*c0+0.5*c1'));
-    expect(MonoAudio.panFilterArg, contains('c1=0.5*c0+0.5*c1'));
-    expect(MonoAudio.panFilterArg, isNot(contains(',')));
+  test('单耳滤镜使用安卓内置必有的原生 format=channels=mono，不依赖未编译的 pan', () {
+    expect(MonoAudio.monoFilterArg, '@pilinara_mono:format=channels=mono');
+    expect(MonoAudio.monoFilterArg, contains('format=channels=mono'));
+    expect(MonoAudio.monoFilterArg, isNot(contains('pan')));
+    expect(MonoAudio.monoFilterArg, isNot(contains('lavfi')));
+    expect(MonoAudio.monoFilterArg, isNot(contains(',')));
   });
 }
 
