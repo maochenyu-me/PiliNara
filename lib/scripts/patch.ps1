@@ -325,3 +325,52 @@ foreach ($patch in $patches_cupertino) {
         throw "$LASTEXITCODE"
     }
 }
+
+# 清理第三方依赖构建警告（失败仅告警，不阻断构建）：
+# 1) audio_service：AudioService.java 导入已废弃的 NotificationCompat.MediaStyle 触发 javac deprecation 警告
+# 2) flutter_volume_controller：build.gradle 中的 apply plugin: 'kotlin-android' 会被 Flutter 静态正则误判为未迁移 KGP
+function Apply-PubCachePatch {
+    param(
+        [string]$PackageDir,
+        [string]$PatchPath
+    )
+    if (-not (Test-Path $PackageDir) -or -not (Test-Path $PatchPath)) {
+        Write-Warning "Skip patch: package or patch not found ($PackageDir, $PatchPath)"
+        return
+    }
+    (Get-Content $PatchPath -Raw) -replace "`r`n", "`n" | Set-Content -NoNewline $PatchPath
+    Push-Location $PackageDir
+    try {
+        git apply --reverse --check $PatchPath 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "$PatchPath already applied"
+            return
+        }
+        git apply $PatchPath
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "$PatchPath applied"
+        } else {
+            Write-Warning "$PatchPath apply failed"
+        }
+    } finally {
+        Pop-Location
+    }
+}
+
+$AudioServiceDir = Get-ChildItem (Join-Path $PubCacheDir "git") -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -like "audio_service-*" } |
+    Select-Object -Last 1
+if ($AudioServiceDir) {
+    Apply-PubCachePatch `
+        -PackageDir (Join-Path $AudioServiceDir.FullName "audio_service") `
+        -PatchPath (Join-Path $env:GITHUB_WORKSPACE "lib/scripts/audio_service/audio_service_java.patch")
+}
+
+$FlutterVolumeControllerDir = Get-ChildItem (Join-Path $PubCacheDir "hosted/pub.dev") -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -like "flutter_volume_controller-*" } |
+    Select-Object -Last 1
+if ($FlutterVolumeControllerDir) {
+    Apply-PubCachePatch `
+        -PackageDir $FlutterVolumeControllerDir.FullName `
+        -PatchPath (Join-Path $env:GITHUB_WORKSPACE "lib/scripts/flutter_volume_controller/flutter_volume_controller_build_gradle.patch")
+}

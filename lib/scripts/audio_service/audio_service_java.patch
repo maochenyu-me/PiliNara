@@ -1,0 +1,20 @@
+--- a/android/src/main/java/com/ryanheise/audioservice/AudioService.java
++++ b/android/src/main/java/com/ryanheise/audioservice/AudioService.java
+@@ -34,7 +34,6 @@
+ import androidx.core.app.NotificationCompat;
+ import androidx.media.MediaBrowserServiceCompat;
+ import androidx.media.VolumeProviderCompat;
+-import androidx.media.app.NotificationCompat.MediaStyle;
+ import androidx.media.utils.MediaConstants;
+ 
+ import java.io.FileDescriptor;
+@@ -672,7 +671,8 @@
+         for (NotificationCompat.Action action : nativeActions) {
+             builder.addAction(action);
+         }
+-        final MediaStyle style = new MediaStyle()
++        final androidx.media.app.NotificationCompat.MediaStyle style =
++                new androidx.media.app.NotificationCompat.MediaStyle()
+             .setMediaSession(mediaSession.getSessionToken());
+         if (Build.VERSION.SDK_INT < 33) {
+             style.setShowActionsInCompactView(compactActionIndices);

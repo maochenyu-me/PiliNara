@@ -1,0 +1,11 @@
+--- a/android/build.gradle
++++ b/android/build.gradle
+@@ -16,7 +16,7 @@
+         (builtInKotlinProperty == null || builtInKotlinProperty.toString().toBoolean())
+ 
+ if (!usesBuiltInKotlin) {
+-    apply plugin: 'kotlin-android'
++    pluginManager.apply('kotlin-android')
+ }
+ 
+ android {

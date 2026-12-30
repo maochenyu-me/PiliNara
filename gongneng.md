@@ -1,5 +1,28 @@
 # 功能改动记录
 
+## 2026-12-30：修复构建警告并统一 Android arm64-v8a 的 Release/Debug 工作流
+
+### 构建警告修复
+
+- **Kotlin Gradle Plugin (KGP) 误报**：Flutter 的静态正则扫描到 `flutter_volume_controller` 插件 `android/build.gradle` 中的 `apply plugin: 'kotlin-android'`（实际在 `if (!usesBuiltInKotlin)` 分支内，插件本身已支持 Built-in Kotlin），误判为未迁移插件并打印 Built-in Kotlin 迁移提示。通过补丁将其改为等价的 `pluginManager.apply('kotlin-android')`，运行行为不变，不再命中静态正则。
+- **audio_service javac deprecation 警告**：`AudioService.java:37` 导入已废弃的 `androidx.media.app.NotificationCompat.MediaStyle`（类上已有 `@SuppressWarnings("deprecation")`，但 import 行不受类注解抑制）。补丁移除该 import，改用类内全限定名 `androidx.media.app.NotificationCompat.MediaStyle`，让类上的 `@SuppressWarnings("deprecation")` 生效。
+- 两处补丁文件分别存放在 `lib/scripts/audio_service/audio_service_java.patch` 与 `lib/scripts/flutter_volume_controller/flutter_volume_controller_build_gradle.patch`，在 `lib/scripts/patch.ps1` 末尾（`flutter pub get` 与 material_ui 补丁之后）自动应用，失败仅告警不阻断构建。
+
+### 工作流统一
+
+- 将 `.github/workflows/android_arm64.yml`（正式）与 `.github/workflows/android_arm64_debug.yml`（Debug）合并为单一工作流 `Android arm64-v8a (Release + Debug)`，并删除 `android_arm64_debug.yml`。
+- 触发方式：`pull_request`（仅构建 Debug 做检查，不上传 Release）；`workflow_dispatch` 输入 `tag` 时先构建并固定签名 Debug APK，再写入正式签名构建 Release APK，两者上传 artifact 并通过 `softprops/action-gh-release@v3` 一并附加到对应 GitHub Release。
+- 两个 artifact 上传均保留默认 `archive: true`，避免 `archive: false` 解包导致 APK Signing Block 丢失。
+
+### 改动文件
+
+- `lib/scripts/audio_service/audio_service_java.patch`（新增）
+- `lib/scripts/flutter_volume_controller/flutter_volume_controller_build_gradle.patch`（新增）
+- `lib/scripts/patch.ps1`
+- `.github/workflows/android_arm64.yml`
+- `.github/workflows/android_arm64_debug.yml`（删除）
+- `gongneng.md`（本记录）
+
 ## 2026-12-30：KTV 歌词距焦模糊暂停/拖动行为与 BiliPai 对齐
 
 ### 调整说明
