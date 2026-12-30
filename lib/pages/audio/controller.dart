@@ -17,6 +17,7 @@ import 'package:PiliPlus/grpc/bilibili/app/listener/v1.pb.dart'
 import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/http/loading_state.dart';
+import 'package:PiliPlus/models/common/audio_dsp_preset.dart';
 import 'package:PiliPlus/models/common/audio_normalization.dart';
 import 'package:PiliPlus/models/video/play/url.dart' as http_model show Volume;
 import 'package:PiliPlus/pages/common/common_intro_controller.dart'
@@ -34,6 +35,8 @@ import 'package:PiliPlus/services/shutdown_timer_service.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/android/android_helper.dart';
 import 'package:PiliPlus/utils/audio/ab_loop_policy.dart';
+import 'package:PiliPlus/utils/audio/audio_dsp.dart';
+import 'package:PiliPlus/utils/audio/sleep_fade_policy.dart';
 import 'package:PiliPlus/utils/mono_audio.dart';
 import 'package:PiliPlus/utils/connectivity_utils.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
@@ -96,6 +99,154 @@ class AudioController extends GetxController
   // 听视频 A-B 循环：当前曲目/分 P 内有效，切歌/切分 P 自动清空
   final Rx<AbLoopState> abLoop = const AbLoopState().obs;
   int _abLoopSeekCooldownUntilMs = 0;
+
+  // 听视频音效预设：全局记忆，默认原声直出，仅作用于 AudioPage 播放器
+  final Rx<AudioDspPreset> audioDspPreset =
+      AudioDspPreset.fromStorageKey(Pref.audioDspPreset).obs;
+
+  // 听视频睡眠定时柔和淡出：独立于视频页的退出 APP 定时，结束前渐弱音量后暂停并恢复音量
+  late final RxInt sleepFadeSeconds = SleepFadePolicy.normalizeFadeSeconds(
+    Pref.audioSleepFadeSec,
+  ).obs;
+  final RxBool sleepTimerActive = false.obs;
+  final RxInt sleepRemainingSeconds = 0.obs;
+  final RxBool sleepAfterCurrent = false.obs;
+  Timer? _sleepTimer;
+  final Stopwatch _sleepClock = Stopwatch()..start();
+  int _sleepStartMs = 0;
+  int _sleepTotalMs = 0;
+  bool _sleepAoVolumeDirty = false;
+  bool _aoVolumeWriting = false;
+
+  // 听视频音效预设：切换实时生效并持久化；失败回滚滤镜并提示
+  Future<void> setAudioDspPreset(AudioDspPreset preset) async {
+    if (audioDspPreset.value == preset) return;
+    final ok = await AudioDsp.apply(player, preset);
+    if (!ok) {
+      SmartDialog.showToast('当前音频内核不支持该音效所需的音频滤镜');
+      return;
+    }
+    audioDspPreset.value = preset;
+    GStorage.setting.put(SettingBoxKey.audioDspPreset, preset.storageKey);
+  }
+
+  void setSleepFadeSeconds(int seconds) {
+    final next = SleepFadePolicy.normalizeFadeSeconds(seconds);
+    if (sleepFadeSeconds.value == next) return;
+    sleepFadeSeconds.value = next;
+    GStorage.setting.put(SettingBoxKey.audioSleepFadeSec, next);
+  }
+
+  // 设置倒计时睡眠定时（跨曲目继续有效）
+  void startSleepTimerMinutes(int minutes) {
+    if (minutes <= 0) return;
+    final wasActive = sleepTimerActive.value || sleepAfterCurrent.value;
+    _stopSleepTimersOnly();
+    _restoreAoVolume();
+    sleepAfterCurrent.value = false;
+    _sleepTotalMs = minutes * 60 * 1000;
+    _sleepStartMs = _sleepClock.elapsedMilliseconds;
+    sleepRemainingSeconds.value = minutes * 60;
+    sleepTimerActive.value = true;
+    _sleepTimer = Timer.periodic(
+      const Duration(milliseconds: 200),
+      (_) => _tickSleepTimer(),
+    );
+    if (!wasActive) {
+      SmartDialog.showToast('$minutes 分钟后渐弱暂停（最后 ${sleepFadeSeconds.value}s 淡出）');
+    } else {
+      SmartDialog.showToast('已调整为 $minutes 分钟后渐弱暂停');
+    }
+  }
+
+  // 播完当前条目后柔和暂停（切歌前当前曲结束时不走播放模式推进）
+  void startSleepAfterCurrent() {
+    _stopSleepTimersOnly();
+    _restoreAoVolume();
+    sleepAfterCurrent.value = true;
+    sleepTimerActive.value = true;
+    sleepRemainingSeconds.value = 0;
+    SmartDialog.showToast('已设置播完当前内容后暂停');
+  }
+
+  void cancelSleepTimer({bool silent = false}) {
+    final wasActive = sleepTimerActive.value || sleepAfterCurrent.value;
+    _stopSleepTimersOnly();
+    _restoreAoVolume();
+    if (!silent && wasActive) {
+      SmartDialog.showToast('已取消定时关闭');
+    }
+  }
+
+  void _stopSleepTimersOnly() {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    sleepTimerActive.value = false;
+    sleepAfterCurrent.value = false;
+    sleepRemainingSeconds.value = 0;
+  }
+
+  void _tickSleepTimer() {
+    if (!sleepTimerActive.value || sleepAfterCurrent.value) return;
+    final elapsed = _sleepClock.elapsedMilliseconds - _sleepStartMs;
+    final remaining = _sleepTotalMs - elapsed;
+    sleepRemainingSeconds.value = remaining <= 0
+        ? 0
+        : (remaining / 1000).ceil();
+    if (remaining <= 0) {
+      unawaited(_finishSleepTimer());
+      return;
+    }
+    final fadeMs = sleepFadeSeconds.value * 1000;
+    final window = SleepFadePolicy.resolveFadeWindowMs(remaining, fadeMs);
+    if (window > 0 && remaining <= fadeMs) {
+      final fadeElapsed = SleepFadePolicy.fadeElapsedMs(
+        remainingMs: remaining,
+        configuredFadeMs: fadeMs,
+      );
+      final factor = SleepFadePolicy.fadeFactor(fadeElapsed, window);
+      _applyAoVolumeFactor(factor);
+    }
+  }
+
+  Future<void> _finishSleepTimer() async {
+    _stopSleepTimersOnly();
+    try {
+      await onPause();
+    } catch (_) {}
+    _restoreAoVolume();
+    SmartDialog.showToast('定时结束，已轻柔暂停播放');
+  }
+
+  void _applyAoVolumeFactor(double factor) {
+    final p = player;
+    if (p == null || p.disposed) return;
+    final clamped = factor.clamp(0.0, 1.0);
+    _sleepAoVolumeDirty = clamped < 0.999;
+    if (_aoVolumeWriting) return;
+    _aoVolumeWriting = true;
+    final value = (clamped * 100).toStringAsFixed(3);
+    unawaited(
+      p
+          .commandWithResult(['set_property', 'ao-volume', value])
+          .then<void>(
+            (_) => _aoVolumeWriting = false,
+            onError: (_) => _aoVolumeWriting = false,
+          ),
+    );
+  }
+
+  void _restoreAoVolume() {
+    _sleepAoVolumeDirty = false;
+    final p = player;
+    if (p == null || p.disposed) return;
+    unawaited(
+      p.commandWithResult(['set_property', 'ao-volume', '100']).then<void>(
+        (_) {},
+        onError: (_) {},
+      ),
+    );
+  }
 
   /// 歌词功能：当前 cid（多 P 时取当前分 P 的 subId）
   int get currentCidForLyrics =>
@@ -336,6 +487,8 @@ class AudioController extends GetxController
 
   Future<void>? onPlay() async {
     if (player == null) return;
+    // 睡眠淡出期间手动暂停再继续时，先恢复输出音量避免小声
+    if (_sleepAoVolumeDirty) _restoreAoVolume();
     await player?.play();
     await audioSessionHandler?.setActive(true);
   }
@@ -547,9 +700,23 @@ class AudioController extends GetxController
           : (Pref.enableAppVolume ? 1.0 : Pref.playerVolume / 100),
     );
     _bindPlayerStreams();
-    // 播放器初始化后恢复此前保存的单耳模式滤镜
+    // 播放器初始化后恢复此前保存的单耳模式与音效预设滤镜
     if (monoAudioEnabled.value) {
       unawaited(MonoAudio.setEnabled(player, true));
+    }
+    final initPreset = audioDspPreset.value;
+    if (initPreset != AudioDspPreset.off) {
+      unawaited(
+        AudioDsp.apply(player, initPreset).then((ok) {
+          if (!ok && !isClosed) {
+            audioDspPreset.value = AudioDspPreset.off;
+            GStorage.setting.put(
+              SettingBoxKey.audioDspPreset,
+              AudioDspPreset.off.storageKey,
+            );
+          }
+        }),
+      );
     }
   }
 
@@ -642,6 +809,13 @@ class AudioController extends GetxController
             } else {
               onPlay();
             }
+            return;
+          }
+          // 睡眠定时「播完当前」：不推进下一首，直接暂停并清理定时
+          if (sleepAfterCurrent.value) {
+            cancelSleepTimer(silent: true);
+            unawaited(onPause());
+            SmartDialog.showToast('当前内容已播完，已暂停播放');
             return;
           }
           final dur = player?.state.duration;
@@ -1044,6 +1218,7 @@ class AudioController extends GetxController
     _subscriptions = null;
     _positionListeners.clear();
     _playingListeners.clear();
+    cancelSleepTimer(silent: true);
     player?.dispose();
     player = null;
     animController.dispose();

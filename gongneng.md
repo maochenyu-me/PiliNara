@@ -1,5 +1,29 @@
 # 功能改动记录
 
+## 2026-12-30：听视频第 2 包（睡眠定时柔和淡出 + 音效预设）
+
+### 改动功能
+
+- **睡眠定时柔和淡出（助眠向）**：听视频顶栏「定时关闭」按钮改为打开本页专属面板（不再走视频页共享的 `ShutdownTimerService`，不影响视频页定时/退出 APP）。支持 15/30/45/60/90 分钟快捷项、5~180 分钟自定义滑块、「播完当前」以及取消定时；淡出时长提供 5/12/20/30 秒预设（`audioSleepFadeSec` 存 `setting`，默认 12 秒）。最后 N 秒按平方余弦曲线 `0.25*(1+cos(pi*p))^2`（200ms 步进，单调不增、贴耳）通过 mpv `ao-volume`（0~100）渐弱到 0 再暂停，**不改动 `Pref.playerVolume` / VolumeBoost 的音量值**；暂停后恢复原 `ao-volume`，淡出游走过程中若用户手动暂停再播放也会先恢复音量。切歌不打断倒计时；`AudioController.onClose` 自动取消并恢复音量。顶栏定时按钮在定时激活时高亮主题色。
+- **音效预设（参考 BiliPai）**：听视频「更多」新增「音效预设」入口（Android 显示），底部面板可选「原声直出 / 夜间人声 / 通勤人声 / 低频通透」四档。基于 mpv `af` 挂载带 label 的独立 lavfi 滤镜（每条单滤镜无逗号，避免 mpv af 分隔歧义；不使用 20kHz equalizer 而采用安全频段的 EQ/高通/高低频搁架+压缩+限幅）：夜间人声削减低频轰鸣并提人声清晰度与压动态，通勤人声更强调低频削减与语音强化，低频通透提低频/高频并带限幅防削波。切换时先清旧 label 再按序挂载，任一滤镜失败立即回滚本次新增并恢复原预设、提示用户；`playbackRestart` 后幂等同步。预设存 `setting` 键 `audioDspPreset`（默认 `off`），全局记忆并随设置导出/导入，播放器初始化时自动恢复（若失败回退 `off`）。
+
+### 改动文件
+
+- `lib/utils/audio/sleep_fade_policy.dart`（新增平方余弦淡出曲线与窗口计算纯策略）
+- `lib/models/common/audio_dsp_preset.dart`（新增音效预设纯模型与参数）
+- `lib/utils/audio/audio_dsp.dart`（新增音效预设挂载/回滚/重挂管理）
+- `lib/utils/storage_key.dart`、`lib/utils/storage_pref.dart`（新增 `audioSleepFadeSec` 键与读取）
+- `lib/pages/audio/controller.dart`（音效预设切换与恢复、睡眠定时与播完当前、ao-volume 淡出/恢复与异常保护）
+- `lib/pages/audio/audio_dsp_sheet.dart`（新增音效预设面板）
+- `lib/pages/audio/sleep_timer_sheet.dart`（新增睡眠定时面板）
+- `lib/pages/audio/view.dart`（顶栏定时按钮改为本页睡眠定时面板；更多菜单新增音效预设入口；移除不再使用的 shutdownTimerService 引用）
+- `test/utils/audio/pack2_policy_test.dart`（新增淡出曲线/窗口与音效预设参数单测）
+
+### 验证记录
+
+- `flutter test --no-pub test/utils/audio/pack1_policy_test.dart test/utils/audio/pack2_policy_test.dart test/utils/lyrics/lyric_parser_test.dart test/utils/comment_ai_block_policy_test.dart`：50 个全部通过。
+- 定向 `dart analyze`（音频工具、歌词工具与模型、歌词页、听视频控制器与各面板、存储键与偏好）：`No issues found!`；`lib/pages/audio/view.dart` 仅剩既有 5 个 `MediaQuery` 补丁相关报错。
+
 ## 2026-12-30：听视频第 1 包（单耳模式 + A-B 循环 + 字幕轨歌词校准 + 字幕缓存）
 
 ### 改动功能

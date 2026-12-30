@@ -20,10 +20,12 @@ import 'package:PiliPlus/grpc/bilibili/app/listener/v1.pb.dart';
 import 'package:PiliPlus/models/common/image_preview_type.dart';
 import 'package:PiliPlus/models/common/image_type.dart';
 import 'package:PiliPlus/pages/audio/ab_loop_sheet.dart';
+import 'package:PiliPlus/pages/audio/audio_dsp_sheet.dart';
 import 'package:PiliPlus/pages/audio/controller.dart';
 import 'package:PiliPlus/pages/audio/lyrics/calibration_sheet.dart';
 import 'package:PiliPlus/pages/audio/lyrics/controller.dart';
 import 'package:PiliPlus/pages/audio/lyrics/view.dart';
+import 'package:PiliPlus/pages/audio/sleep_timer_sheet.dart';
 import 'package:PiliPlus/pages/audio/volume_button.dart';
 import 'package:PiliPlus/pages/live_room/controller.dart';
 import 'package:PiliPlus/pages/setting/models/play_settings.dart'
@@ -32,7 +34,6 @@ import 'package:PiliPlus/pages/video/introduction/ugc/widgets/action_item.dart';
 import 'package:PiliPlus/pages/video/widgets/header_control.dart'
     show HeaderControlState;
 import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
-import 'package:PiliPlus/services/shutdown_timer_service.dart';
 import 'package:PiliPlus/services/pip_overlay_service.dart';
 import 'package:PiliPlus/services/live_pip_overlay_service.dart';
 import 'package:PiliPlus/utils/audio/ab_loop_policy.dart';
@@ -219,16 +220,22 @@ class _AudioPageState extends State<AudioPage>
               );
             },
           ),
-          IconButton(
-            tooltip: '定时关闭',
-            onPressed: () => shutdownTimerService
-              ..onPause ??= _controller.onPause
-              ..isPlaying ??= _controller.isPlaying
-              ..showScheduleExitDialog(
-                context,
-                isFullScreen: false,
+          // 听视频睡眠定时：独立面板（柔和淡出 + 播完当前），不影响视频页定时服务
+          Obx(
+            () => IconButton(
+              tooltip: _controller.sleepTimerActive.value
+                  ? '定时关闭（进行中）'
+                  : '定时关闭',
+              onPressed: () =>
+                  showAudioSleepTimerSheet(context, _controller),
+              icon: Icon(
+                Icons.schedule,
+                size: 22,
+                color: _controller.sleepTimerActive.value
+                    ? colorScheme.primary
+                    : null,
               ),
-            icon: const Icon(Icons.schedule, size: 22),
+            ),
           ),
           if (_controller.isUgc)
             IconButton(
@@ -822,6 +829,30 @@ class _AudioPageState extends State<AudioPage>
                       onChanged: toggle,
                     ),
                     onTap: () => toggle(!enabled),
+                  );
+                }),
+              // 音效预设：夜间人声 / 通勤人声 / 低频通透（仅 Android 听视频生效）
+              if (Platform.isAndroid)
+                Obx(() {
+                  final preset = _controller.audioDspPreset.value;
+                  return ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.equalizer, size: 20),
+                    title: const Text(
+                      '音效预设',
+                      style: TextStyle(fontSize: 14),
+                    ),
+                    subtitle: Text(
+                      '当前：${preset.label}',
+                      style: TextStyle(fontSize: 12, color: colorScheme.outline),
+                    ),
+                    onTap: () {
+                      final pageContext = this.context;
+                      Get.back();
+                      if (pageContext.mounted) {
+                        showAudioDspPresetSheet(pageContext, _controller);
+                      }
+                    },
                   );
                 }),
               // KTV 模式：开启卡拉 OK 逐字歌词高亮；开启时关闭菜单并切到歌词 Tab，

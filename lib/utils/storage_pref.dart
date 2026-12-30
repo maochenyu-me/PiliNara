@@ -991,6 +991,10 @@ abstract final class Pref {
   static String get audioDspPreset =>
       _setting.get(SettingBoxKey.audioDspPreset, defaultValue: 'off');
 
+  // 听视频睡眠定时柔和淡出时长（秒，默认 12 秒）
+  static int get audioSleepFadeSec =>
+      _setting.get(SettingBoxKey.audioSleepFadeSec, defaultValue: 12);
+
   static int get replyMinLevel =>
       _setting.get(SettingBoxKey.replyMinLevel, defaultValue: 0);
 
