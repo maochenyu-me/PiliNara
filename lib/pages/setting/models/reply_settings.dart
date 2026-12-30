@@ -2,6 +2,7 @@ import 'dart:io' show Platform;
 
 import 'package:PiliPlus/common/widgets/custom_icon.dart';
 import 'package:PiliPlus/grpc/reply.dart';
+import 'package:PiliPlus/models/common/reply/comment_ai_block.dart';
 import 'package:PiliPlus/models/common/reply/reply_sort_type.dart';
 import 'package:PiliPlus/pages/setting/models/model.dart';
 import 'package:PiliPlus/pages/setting/widgets/slider_dialog.dart';
@@ -17,7 +18,10 @@ import 'package:get/get.dart';
 import 'package:material_design_icons_flutter/material_design_icons_flutter.dart';
 import 'package:material_ui/material_ui.dart' hide RefreshIndicator;
 
-List<SettingsModel> get replySettings => [
+List<SettingsModel> get replySettings => buildReplySettings();
+
+/// 构建评论设置列表；总开关状态变化时由评论设置页重建列表，实现子选项按需显示。
+List<SettingsModel> buildReplySettings({VoidCallback? onAiBlockChanged}) => [
   NormalModel(
     title: '线程式评论折叠阈值',
     getSubtitle: () => '当前：「${Pref.foldDepth}」，0为不折叠',
@@ -115,6 +119,47 @@ List<SettingsModel> get replySettings => [
     defaultVal: false,
     onChanged: (value) => ReplyGrpc.antiGoodsReply = value,
   ),
+  // 评论区 AI 人格账号屏蔽（仅 Android 展示）：对齐 bdFun，默认关闭，
+  // 开启后可调整屏蔽强度和楼中楼处理方式，仅做本地展示过滤。
+  if (Platform.isAndroid) ...[
+    SwitchModel(
+      title: '「大肥鱼」屏蔽',
+      subtitle: '过滤「大肥鱼」等 AI 人格评论，仅本地隐藏；置顶和白名单除外',
+      leading: const Icon(Icons.smart_toy_outlined),
+      setKey: SettingBoxKey.commentAiBlock,
+      defaultVal: false,
+      onChanged: (value) {
+        ReplyGrpc.commentAiBlockEnabled = value;
+        onAiBlockChanged?.call();
+      },
+    ),
+    if (Pref.commentAiBlock) ...[
+      PopupModel(
+        title: 'AI 屏蔽强度',
+        leading: const Icon(Icons.tune),
+        value: () => Pref.commentAiBlockStrength,
+        items: CommentAiBlockStrength.values,
+        onSelected: (value, setState) {
+          ReplyGrpc.commentAiBlockStrength = value;
+          GStorage.setting
+              .put(SettingBoxKey.commentAiBlockStrength, value.value)
+              .whenComplete(setState);
+        },
+      ),
+      PopupModel(
+        title: 'AI 楼中楼处理',
+        leading: const Icon(Icons.account_tree_outlined),
+        value: () => Pref.commentAiBlockReplyMode,
+        items: CommentAiBlockReplyMode.values,
+        onSelected: (value, setState) {
+          ReplyGrpc.commentAiBlockReplyMode = value;
+          GStorage.setting
+              .put(SettingBoxKey.commentAiBlockReplyMode, value.value)
+              .whenComplete(setState);
+        },
+      ),
+    ],
+  ],
   const NormalModel(
     title: '屏蔽评论@数量',
     getSubtitle: _replyAtBlockSubtitle,

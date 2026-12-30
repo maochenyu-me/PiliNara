@@ -17,6 +17,7 @@ import 'package:PiliPlus/models/common/mine_tab_type.dart';
 import 'package:PiliPlus/models/common/msg/msg_unread_type.dart';
 import 'package:PiliPlus/models/common/nav_bar_config.dart';
 import 'package:PiliPlus/models/common/rcmd_source.dart';
+import 'package:PiliPlus/models/common/reply/comment_ai_block.dart';
 import 'package:PiliPlus/models/common/reply/reply_sort_type.dart';
 import 'package:PiliPlus/models/common/sponsor_block/segment_type.dart';
 import 'package:PiliPlus/models/common/sponsor_block/skip_type.dart';
@@ -957,6 +958,26 @@ abstract final class Pref {
 
   static bool get antiGoodsReply =>
       _setting.get(SettingBoxKey.antiGoodsReply, defaultValue: false);
+
+  // 评论区 AI 人格账号屏蔽：默认关闭，强度默认标准，楼中楼默认只删命中的预览回复
+  static bool get commentAiBlock =>
+      _setting.get(SettingBoxKey.commentAiBlock, defaultValue: false);
+
+  static CommentAiBlockStrength get commentAiBlockStrength =>
+      CommentAiBlockStrength.fromValue(
+        _setting.get(
+          SettingBoxKey.commentAiBlockStrength,
+          defaultValue: CommentAiBlockStrength.standard.value,
+        ),
+      );
+
+  static CommentAiBlockReplyMode get commentAiBlockReplyMode =>
+      CommentAiBlockReplyMode.fromValue(
+        _setting.get(
+          SettingBoxKey.commentAiBlockReplyMode,
+          defaultValue: CommentAiBlockReplyMode.only.value,
+        ),
+      );
 
   static int get replyMinLevel =>
       _setting.get(SettingBoxKey.replyMinLevel, defaultValue: 0);

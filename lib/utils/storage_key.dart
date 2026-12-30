@@ -155,6 +155,10 @@ abstract final class SettingBoxKey {
       removeOnlyFansVideoDyn = 'removeOnlyFansVideoDyn',
       removeDynVideoDyn = 'removeDynVideoDyn',
       antiGoodsReply = 'antiGoodsReply',
+      // 评论区 AI 人格账号屏蔽（仅 Android 设置页展示）
+      commentAiBlock = 'commentAiBlock',
+      commentAiBlockStrength = 'commentAiBlockStrength',
+      commentAiBlockReplyMode = 'commentAiBlockReplyMode',
       replyMinLevel = 'replyMinLevel',
       keepUpOwnerReply = 'keepUpOwnerReply',
       keepUpTopReply = 'keepUpTopReply',

@@ -20,8 +20,14 @@ class ReplySetting extends StatefulWidget {
 }
 
 class _ReplySettingState extends State<ReplySetting> {
-  final list = replySettings;
   int _level = Pref.replyMinLevel;
+
+  // 评论设置列表按当前状态动态构建，供「大肥鱼」屏蔽总开关切换时刷新子选项。
+  List<SettingsModel> _buildList() => buildReplySettings(
+    onAiBlockChanged: () {
+      if (mounted) setState(() {});
+    },
+  );
 
   @override
   void initState() {
@@ -32,7 +38,7 @@ class _ReplySettingState extends State<ReplySetting> {
           return;
         }
         // 关键词过滤不一定在首位（上游分栏后首项是「显示视频评论」），按标题定位
-        for (final item in list) {
+        for (final item in _buildList()) {
           if (item is NormalModel && item.effectiveTitle == '评论关键词过滤') {
             item.onTap?.call(context, () {
               if (mounted) {
@@ -51,6 +57,7 @@ class _ReplySettingState extends State<ReplySetting> {
     final showAppBar = widget.showAppBar;
     final padding = MediaQuery.viewPaddingOf(context);
     final theme = Theme.of(context);
+    final list = _buildList();
     return Scaffold(
       resizeToAvoidBottomInset: false,
       appBar: showAppBar ? AppBar(title: const Text('评论设置')) : null,
@@ -73,6 +80,9 @@ class _ReplySettingState extends State<ReplySetting> {
               '* 评论关键词匹配正文，用户名称关键词匹配评论作者的原始昵称，不匹配本地备注。\n'
               '* 正文和名称关键词过滤均受白名单及已开启的 UP 主相关保留设置豁免。\n'
               '* 等级过滤：屏蔽低于所设等级的用户发布的评论，0 为关闭。\n'
+              '* 「大肥鱼」屏蔽：过滤 AI 人格评论（含主楼和楼中楼），仅本地隐藏；总开关默认关闭。\n'
+              '* AI 屏蔽优先级：黑名单仍优先；置顶、白名单和已开启的 UP 主保留规则豁免 AI 判定。\n'
+              '* AI 楼中楼处理作用于主楼的回复预览；「不管楼中楼」下打开楼中楼详情仍会过滤 AI 评论。\n'
               '* 设置立即生效，刷新评论区即可看到过滤结果。',
               style: theme.textTheme.labelSmall!.copyWith(
                 color: theme.colorScheme.outline.withValues(alpha: 0.7),
