@@ -57,9 +57,42 @@ jobs:
         shell: bash
         run: mv build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk "PiliNara_android_${{ env.version }}_arm64-v8a_debug.apk"
 
+      # 固定 debug 签名：Runner 每次自动生成的 debug.keystore 都不同，
+      # 用仓库 Secret 中的固定 debug 密钥重签后，所有 debug 包签名一致可直接覆盖安装
+      - name: Re-sign Debug APK with fixed keystore
+        shell: bash
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          DEBUG_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            echo "Missing ANDROID_DEBUG_KEYSTORE_BASE64 secret" >&2
+            exit 1
+          fi
+          KEYSTORE="$RUNNER_TEMP/pilinara-debug.keystore"
+          printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
+          PASS="${DEBUG_KEYSTORE_PASSWORD:-android}"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          ZIPALIGN="$(ls -1 "$SDK"/build-tools/*/zipalign | sort -V | tail -n 1)"
+          APKSIGNER="$(ls -1 "$SDK"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          APK="PiliNara_android_${{ env.version }}_arm64-v8a_debug.apk"
+          "$ZIPALIGN" -f -P 16 4 "$APK" "$RUNNER_TEMP/aligned.apk"
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE" \
+            --ks-key-alias androiddebugkey \
+            --ks-pass "pass:$PASS" \
+            --key-pass "pass:$PASS" \
+            --out "$RUNNER_TEMP/signed.apk" \
+            "$RUNNER_TEMP/aligned.apk"
+          mv "$RUNNER_TEMP/signed.apk" "$APK"
+          rm -f "$KEYSTORE"
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
+
+      # 保持 archive: true（默认）：让 APK 作为整体打进 artifact 压缩包，
+      # 避免 archive: false 把 APK 当 zip 解开导致 APK Signing Block 丢失
       - name: Upload arm64-v8a Debug APK
         uses: actions/upload-artifact@v7
         with:
-          archive: false
           name: Android_arm64-v8a_debug
           path: PiliNara_android_*_arm64-v8a_debug.apk

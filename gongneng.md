@@ -1,5 +1,19 @@
 # 功能改动记录
 
+## 2026-12-30：Debug 工作流固定签名与完整 APK 产物上传
+
+### 改动功能
+
+- 修复 debug 包每次签名不同导致新旧 debug 版本不能直接覆盖安装的问题：GitHub Actions Runner 每次自动生成的 `~/.android/debug.keystore` 不同，且此前下载重建 APK 时临时生成的 debug key 也会变。
+- 仓库 Actions Secrets 新增 `ANDROID_DEBUG_KEYSTORE_BASE64`（固定 debug 密钥 base64）与 `ANDROID_DEBUG_KEYSTORE_PASSWORD`（密钥口令）。
+- `Android arm64-v8a Debug` 工作流在 APK 重命名后新增 `Re-sign Debug APK with fixed keystore` 步骤：使用固定密钥先做 16KB 页对齐 `zipalign -f -P 16 4`，再 `apksigner sign` 重签覆盖 Runner 随机 debug 签名，并在 CI 内执行 `apksigner verify --verbose --print-certs`。
+- 上传 artifact 去掉 `archive: false`（恢复默认 `archive: true`），使 APK 作为完整文件打进 artifact 压缩包，避免平台把 APK 当 zip 解开丢失 APK Signing Block；下载后无需本地重签。
+
+### 改动文件
+
+- `.github/workflows/android_arm64_debug.yml`（新增固定密钥重签步骤；上传去掉 `archive: false`）
+- `gongneng.md`（本记录）
+
 ## 2026-12-30：听视频 KTV 模式（卡拉 OK 逐字歌词高亮）
 
 ### 改动功能
