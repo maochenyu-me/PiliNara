@@ -1,5 +1,23 @@
 # 功能改动记录
 
+## 2026-12-30：KTV 歌词距焦模糊暂停/拖动行为与 BiliPai 对齐
+
+### 调整说明
+
+- BiliPai（`AppleMusicLyricsView.kt` / `AppleMusicLyricLine.kt`）默认 `lyricPauseCurrentOnly = true`：暂停时 `nonCurrentLineBlurEnabled = nonCurrentLineBlurEnabled && isPlaying`、`!isPlaying` 或拖动歌词时 `keepLinesSharp = true`，**只取消非当前句的高斯模糊，非当前句透明度仍保持压暗**。
+- 之前 PiliNara 在暂停/拖动歌词时 `focusStyleForDistance(enabled: false)` 同时把模糊和压暗透明度一起取消（所有句全亮），与 BiliPai 不一致。
+- 本次调整：
+  - `KaraokePolicy.focusStyleForDistance` 新增 `blurEnabled` 参数：`enabled` 控制是否对非当前句压暗+模糊；`blurEnabled=false` 时仅将 `blurSigma` 置 0，保留原有 `opacity` 压暗（±1 行 0.65、±2 行 0.42、更远 0.20）。
+  - `AudioLyricsView` 拆分 `focusEffectEnabled = ktvEnabled && widget.isActive` 与 `focusBlurEnabled = focusEffectEnabled && isPlaying && !_userDragging`：暂停或拖动歌词时非当前句仍压暗但不再模糊，恢复播放且未拖动后恢复模糊。
+  - 补充对应单测。
+
+### 改动文件
+
+- `lib/utils/lyrics/karaoke_policy.dart`
+- `lib/pages/audio/lyrics/view.dart`
+- `test/utils/lyrics/lyric_parser_test.dart`
+- `gongneng.md`（本记录）
+
 ## 2026-12-30：修复听视频页点击/拖动进度条跳转后自动切到歌词 Tab 的问题
 
 ### 根因（诊断分支 `debug/tab-seek-trace` 抓到的调用堆栈确认）

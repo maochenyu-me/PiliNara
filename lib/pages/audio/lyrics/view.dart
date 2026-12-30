@@ -702,9 +702,11 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
       final activeGroupStart = active >= 0 && active < lines.length
           ? LyricParser.groupStartIndex(lines, active)
           : -1;
-      // KTV 模式：仅歌词页可见、播放中且未手动拖动歌词时对非当前句加距焦模糊
+      // KTV 模式：歌词页可见时对非当前句压暗；仅播放中且未手动拖动歌词时叠加距焦模糊
+      // （与 BiliPai 一致：暂停/拖动歌词时取消模糊，但非当前句保持压暗）
+      final focusEffectEnabled = ktvEnabled && widget.isActive;
       final focusBlurEnabled =
-          ktvEnabled && widget.isActive && isPlaying && !_userDragging;
+          focusEffectEnabled && isPlaying && !_userDragging;
 
       return Stack(
         children: [
@@ -809,7 +811,8 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
                       : (index > active ? index - active : 0);
                   final focus = KaraokePolicy.focusStyleForDistance(
                     distance,
-                    enabled: focusBlurEnabled,
+                    enabled: focusEffectEnabled,
+                    blurEnabled: focusBlurEnabled,
                   );
                   content = _KaraokeFocusLine(
                     blurSigma: focus.blurSigma,
