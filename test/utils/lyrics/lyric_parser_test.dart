@@ -284,6 +284,27 @@ void main() {
       expect(runs[2].alpha, 0.38);
     });
 
+    test('非当前句距焦模糊按行距分级，关闭或当前句保持清晰', () {
+      const clear = KaraokeFocusStyle(blurSigma: 0, opacity: 1.0);
+      expect(KaraokePolicy.focusStyleForDistance(0), clear);
+      expect(
+        KaraokePolicy.focusStyleForDistance(1),
+        const KaraokeFocusStyle(blurSigma: 1.0, opacity: 0.65),
+      );
+      expect(
+        KaraokePolicy.focusStyleForDistance(2),
+        const KaraokeFocusStyle(blurSigma: 2.5, opacity: 0.42),
+      );
+      expect(
+        KaraokePolicy.focusStyleForDistance(6),
+        const KaraokeFocusStyle(blurSigma: 4.0, opacity: 0.20),
+      );
+      expect(
+        KaraokePolicy.focusStyleForDistance(3, enabled: false),
+        clear,
+      );
+    });
+
     test('位置插值按倍速前进并夹紧到时长', () {
       expect(
         KaraokePolicy.interpolatePositionMs(

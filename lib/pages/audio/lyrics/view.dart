@@ -1,6 +1,7 @@
 // 听视频页歌词 Tab 视图：来源切换、本地 LRC 导入、当前句居中滚动与点击跳转。
 import 'dart:async';
 import 'dart:math' show min;
+import 'dart:ui' as ui show ImageFilter, TileMode;
 
 import 'package:PiliPlus/common/widgets/dialog/dialog.dart';
 import 'package:PiliPlus/models/common/lyrics/lyric_line.dart';
@@ -485,6 +486,7 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
       final active = _c.activeIndex.value;
       final revision = _c.lyricsRevision.value;
       final ktvEnabled = _c.ktvModeEnabled.value;
+      final isPlaying = _c.isPlaying.value;
       final lines = _c.lines;
 
       if (status == LyricsLoadStatus.loading ||
@@ -586,6 +588,12 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
       final activeStartMs = active >= 0 && active < lines.length
           ? lines[active].startMs
           : null;
+      final activeGroupStart = active >= 0 && active < lines.length
+          ? LyricParser.groupStartIndex(lines, active)
+          : -1;
+      // KTV 模式：仅歌词页可见、播放中且未手动拖动歌词时对非当前句加距焦模糊
+      final focusBlurEnabled =
+          ktvEnabled && widget.isActive && isPlaying && !_userDragging;
 
       return Stack(
         children: [
@@ -613,6 +621,46 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
                 final line = lines[index];
                 final highlighted =
                     activeStartMs != null && line.startMs == activeStartMs;
+                Widget content = highlighted && ktvEnabled
+                    ? _KaraokeLyricText(
+                        key: ValueKey('karaoke_${revision}_$index'),
+                        lines: lines,
+                        index: index,
+                        positionListenable: _c.karaokePosition,
+                        color: colorScheme.primary,
+                        fontSize: 18,
+                        lineHeight: 1.45,
+                        textAlign: TextAlign.center,
+                      )
+                    : Text(
+                        line.text,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: highlighted ? 18 : 15,
+                          height: 1.45,
+                          fontWeight: highlighted
+                              ? FontWeight.w700
+                              : FontWeight.w400,
+                          color: highlighted
+                              ? colorScheme.primary
+                              : colorScheme.onSurfaceVariant,
+                        ),
+                      );
+                // KTV 模式：非当前句按与当前高亮句组的行距加距焦模糊与降透明
+                if (ktvEnabled && !highlighted && activeGroupStart >= 0) {
+                  final distance = index < activeGroupStart
+                      ? activeGroupStart - index
+                      : (index > active ? index - active : 0);
+                  final focus = KaraokePolicy.focusStyleForDistance(
+                    distance,
+                    enabled: focusBlurEnabled,
+                  );
+                  content = _KaraokeFocusLine(
+                    blurSigma: focus.blurSigma,
+                    opacity: focus.opacity,
+                    child: content,
+                  );
+                }
                 return Padding(
                   key: _keyFor(index),
                   padding: const EdgeInsets.symmetric(vertical: 4),
@@ -624,32 +672,7 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
                         horizontal: 8,
                         vertical: 6,
                       ),
-                      // KTV 模式：当前句改为卡拉 OK 逐字扫色（未唱低透明、已唱高亮）
-                      child: highlighted && ktvEnabled
-                          ? _KaraokeLyricText(
-                              key: ValueKey('karaoke_${revision}_$index'),
-                              lines: lines,
-                              index: index,
-                              positionListenable: _c.karaokePosition,
-                              color: colorScheme.primary,
-                              fontSize: 18,
-                              lineHeight: 1.45,
-                              textAlign: TextAlign.center,
-                            )
-                          : Text(
-                              line.text,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: highlighted ? 18 : 15,
-                                height: 1.45,
-                                fontWeight: highlighted
-                                    ? FontWeight.w700
-                                    : FontWeight.w400,
-                                color: highlighted
-                                    ? colorScheme.primary
-                                    : colorScheme.onSurfaceVariant,
-                              ),
-                            ),
+                      child: content,
                     ),
                   ),
                 );
@@ -684,6 +707,48 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
           ),
         );
       },
+    );
+  }
+}
+
+// KTV 模式非当前句距焦模糊：模糊 sigma 与透明度随行距变化做 220ms 平滑过渡，
+// 子节点通过 child 缓存，仅重建模糊/透明层本身。
+class _KaraokeFocusLine extends StatelessWidget {
+  const _KaraokeFocusLine({
+    required this.blurSigma,
+    required this.opacity,
+    required this.child,
+  });
+
+  final double blurSigma;
+  final double opacity;
+  final Widget child;
+
+  static const Duration _duration = Duration(milliseconds: 220);
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedOpacity(
+      opacity: opacity,
+      duration: _duration,
+      curve: Curves.easeOutCubic,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween<double>(begin: 0, end: blurSigma),
+        duration: _duration,
+        curve: Curves.easeOutCubic,
+        child: child,
+        builder: (context, sigma, child) {
+          if (sigma <= 0.05 || child == null) return child!;
+          return ImageFiltered(
+            imageFilter: ui.ImageFilter.blur(
+              sigmaX: sigma,
+              sigmaY: sigma,
+              tileMode: ui.TileMode.decal,
+            ),
+            child: child,
+          );
+        },
+      ),
     );
   }
 }

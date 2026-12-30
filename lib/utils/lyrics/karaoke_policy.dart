@@ -51,6 +51,31 @@ class KaraokeRun {
   String toString() => 'KaraokeRun($text, $alpha)';
 }
 
+/// KTV 模式非当前句的距焦模糊/透明度样式（参考 BiliPai 非当前句失焦）。
+class KaraokeFocusStyle {
+  const KaraokeFocusStyle({required this.blurSigma, required this.opacity});
+
+  /// 高斯模糊 sigma（逻辑像素）；0 表示不模糊。
+  final double blurSigma;
+
+  /// 整句透明度系数 0~1。
+  final double opacity;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is KaraokeFocusStyle &&
+          blurSigma == other.blurSigma &&
+          opacity == other.opacity;
+
+  @override
+  int get hashCode => Object.hash(blurSigma, opacity);
+
+  @override
+  String toString() =>
+      'KaraokeFocusStyle(blurSigma: $blurSigma, opacity: $opacity)';
+}
+
 abstract final class KaraokePolicy {
   static const int fallbackLineDurationMs = 4000;
   static const double inactiveAlpha = 0.38;
@@ -267,6 +292,25 @@ abstract final class KaraokePolicy {
     }
     flush();
     return runs;
+  }
+
+  /// KTV 模式非当前句距焦模糊：按与当前高亮句组的距离分级（参考 BiliPai 但更克制）。
+  /// distance <= 0 或 enabled=false 时保持清晰不降透明度。
+  static KaraokeFocusStyle focusStyleForDistance(
+    int distance, {
+    bool enabled = true,
+  }) {
+    if (!enabled || distance <= 0) {
+      return const KaraokeFocusStyle(blurSigma: 0, opacity: 1.0);
+    }
+    final d = distance.abs();
+    if (d == 1) {
+      return const KaraokeFocusStyle(blurSigma: 1.0, opacity: 0.65);
+    }
+    if (d == 2) {
+      return const KaraokeFocusStyle(blurSigma: 2.5, opacity: 0.42);
+    }
+    return const KaraokeFocusStyle(blurSigma: 4.0, opacity: 0.20);
   }
 
   /// 在相邻 position 回调之间按倍速平滑插值当前播放位置（毫秒）。

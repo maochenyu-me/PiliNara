@@ -11,19 +11,20 @@
 - 扫色算法与渲染（参考 BiliPai）：单字透明度从 `0.38`（未唱）平滑过渡到 `1.0`（已唱），合并连续同透明度字符为少量 TextSpan（通常每行 1~3 段）；仅当前时间戳组的高亮句做扫色，保留居中滚动、点击跳句（LRC 叠加歌词校准偏移，字幕不叠加）。
 - 平滑时钟：`AudioController` 增加播放状态回调；歌词控制器以 position 回调锚点 + 倍速插值推进扫色位置，并给当前句下标加 220ms 向后迟滞防抖动；只在歌词 Tab 可见且 KTV 开启、正在播放时运行 Ticker，暂停/切回听视频 Tab/关闭 KTV 即停表；暂停下 seek 与调整偏移也会立即刷新扫色位置。
 - 卡拉 OK 跳转/高亮位置统一扣减当前来源有效偏移（仅本地 LRC 叠加偏移，字幕偏移为 0）。
+- 非当前句距焦模糊（参考 BiliPai 失焦效果并更克制）：KTV 模式下非当前句按距当前高亮时间戳组的行距分 3 级——±1 行 `blurSigma 1.0` + 65% 透明度、±2 行 `2.5` + 42%、更远 `4.0` + 20%，220ms 过渡；当前高亮组保持清晰；仅在歌词 Tab 可见、播放中且未手动拖动歌词时生效，暂停、切回听视频 Tab 或手动拖动歌词时立即恢复清晰（拖动停手沿用原 3.5s 自动跟随恢复逻辑）；普通歌词模式不模糊。实现上用 `ImageFiltered`（`TileMode.decal`）+ `AnimatedOpacity` 包裹，模糊/透明层独立重建。
 - 文档：`GLOSSARY.md` 补充「KTV 模式」术语定义。
 
 ### 改动文件
 
 - `lib/models/common/lyrics/lyric_line.dart`（新增 `LyricSpan` 词级片段；`LyricLine` 增加可选 `endMs`、`spans`）
 - `lib/utils/lyrics/lyric_parser.dart`（LRC 解析支持行内 `<...>` 词级标签与行尾结束标签、文件 offset 同步叠加；字幕记录 `to` 结束时间；新增向后迟滞的当前句匹配）
-- `lib/utils/lyrics/karaoke_policy.dart`（新增卡拉 OK 词级时间归一化、纯文本拆分、字符透明度扫色与 runs 合并、倍速位置插值）
+- `lib/utils/lyrics/karaoke_policy.dart`（新增卡拉 OK 词级时间归一化、纯文本拆分、字符透明度扫色与 runs 合并、倍速位置插值，以及非当前句距焦模糊参数计算）
 - `lib/utils/storage_key.dart`、`lib/utils/storage_pref.dart`（新增 `ktvMode` 设置键与 `Pref.ktvMode` 读取）
 - `lib/pages/audio/controller.dart`（新增播放/暂停状态回调给歌词页 KTV 时钟使用）
 - `lib/pages/audio/lyrics/controller.dart`（新增 KTV 开关持久化、播放状态跟踪、扫色位置插值与刷新通知、当前句迟滞匹配）
 - `lib/pages/audio/lyrics/view.dart`（新增 `isActive` 与 KTV 扫色 Ticker、当前句 `_KaraokeLyricText` 逐字扫色渲染）
 - `lib/pages/audio/view.dart`（追踪当前歌词 Tab 状态传给歌词视图；「更多」菜单新增「KTV 模式」开关项）
-- `test/utils/lyrics/lyric_parser_test.dart`（扩充增强 LRC、字幕结束时间、向后迟滞与卡拉 OK 策略单测，共 26 个）
+- `test/utils/lyrics/lyric_parser_test.dart`（扩充增强 LRC、字幕结束时间、向后迟滞、卡拉 OK 策略与距焦模糊分级单测，共 27 个）
 - `GLOSSARY.md`、`gongneng.md`（术语与改动记录）
 
 ### 验证记录
