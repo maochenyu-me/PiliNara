@@ -172,13 +172,20 @@ class _AudioLyricsViewState extends State<AudioLyricsView>
 
     final ctx = _itemKeys[groupStart]?.currentContext;
     if (ctx != null && ctx.mounted) {
-      Scrollable.ensureVisible(
-        ctx,
-        alignment: 0.42,
-        duration: animate ? const Duration(milliseconds: 280) : Duration.zero,
-        curve: Curves.easeOutCubic,
-      );
-      return;
+      final renderObject = ctx.findRenderObject();
+      if (renderObject != null && _scrollController.hasClients) {
+        // 只滚动歌词列表自身的 ScrollPosition。
+        // 不能用 Scrollable.ensureVisible：它会滚动所有外层 Scrollable，
+        // 把 TabBarView 的 PageView 也横向滚到歌词页，导致在听视频页
+        // 点击/拖动进度条跳转后自动切到歌词 Tab（歌词页需访问过并 keep-alive 才复现）。
+        _scrollController.position.ensureVisible(
+          renderObject,
+          alignment: 0.42,
+          duration: animate ? const Duration(milliseconds: 280) : Duration.zero,
+          curve: Curves.easeOutCubic,
+        );
+        return;
+      }
     }
 
     // 目标离当前构建区域太远时先估算跳转，下一帧再精确定位

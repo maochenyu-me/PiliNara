@@ -1,5 +1,23 @@
 # 功能改动记录
 
+## 2026-12-30：修复听视频页点击/拖动进度条跳转后自动切到歌词 Tab 的问题
+
+### 根因（诊断分支 `debug/tab-seek-trace` 抓到的调用堆栈确认）
+
+- 歌词视图 `AudioLyricsView` 使用了 `AutomaticKeepAliveClientMixin`（`wantKeepAlive => true`），所以只要访问过歌词 Tab 一次，歌词列表及其各句 `GlobalKey` 就会在切回「听视频」Tab 后继续存活。
+- 歌词自动居中定位 `_scrollToGroup()` 里原来调用了 `Scrollable.ensureVisible(ctx, alignment: 0.42, ...)`。这个方法会滚动**所有外层 Scrollable**，不仅滚动歌词 `ListView`，还会把外层 `TabBarView` 的 `PageView` 横向滚到第 1 页（歌词页）。
+- 在「听视频」Tab 点击/拖动进度条 seek 后，当前歌词句变化触发自动滚动居中 → `Scrollable.ensureVisible` 把外层 `PageView` 滚到歌词页 → `PageView` 滚动结束的 `ScrollEndNotification`（depth=0）到达 `_TabBarViewState._handleScrollNotification` → 执行 `_controller!.index = page.round()` 把 `TabController.index` 从 0 改成 1 → 页面切到「歌词」Tab。
+- 这也解释了为什么必须先点进歌词页加载过歌词、再回听视频页操作才会复现。
+
+### 修复
+
+- `lib/pages/audio/lyrics/view.dart` 的 `_scrollToGroup()`：不再调用 `Scrollable.ensureVisible`，改为只滚动歌词列表自己的 `_scrollController.position.ensureVisible(renderObject, alignment: 0.42, duration, curve)`（只影响歌词 `ListView`，不会动外层 `TabBarView` 的 `PageView`）；`renderObject` 为空或 controller 未挂载时继续走原有的按平均行高估算 `jumpTo` 兜底路径。
+
+### 改动文件
+
+- `lib/pages/audio/lyrics/view.dart`（歌词居中定位改为仅滚歌词列表自身）
+- `gongneng.md`（本记录）
+
 ## 2026-12-30：修复视频未播放时进入听视频自动开播的问题
 
 ### 问题原因
