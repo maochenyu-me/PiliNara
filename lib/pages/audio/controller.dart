@@ -82,6 +82,28 @@ class AudioController extends GetxController
   final RxInt position = RxInt(0);
   final RxInt duration = RxInt(0);
 
+  // 歌词功能：当前媒体标识（aid:cid:itemType），切歌 / 切分 P 时刷新歌词页
+  final RxString lyricMediaKey = ''.obs;
+  final Set<void Function(Duration)> _positionListeners = {};
+
+  /// 歌词功能：当前 cid（多 P 时取当前分 P 的 subId）
+  int get currentCidForLyrics =>
+      subId.isNotEmpty ? subId.first.toInt() : oid.toInt();
+
+  /// 歌词功能：当前条目类型（1 为 UGC 视频，3 为纯音频）
+  int get currentItemTypeForLyrics => itemType;
+
+  /// 歌词功能：注册亚秒级原始播放进度回调
+  void addPositionListener(void Function(Duration) listener) =>
+      _positionListeners.add(listener);
+
+  void removePositionListener(void Function(Duration) listener) =>
+      _positionListeners.remove(listener);
+
+  void _syncLyricMediaKey() {
+    lyricMediaKey.value = '${oid.toInt()}:$currentCidForLyrics:$itemType';
+  }
+
   late final AnimationController animController;
 
   List<StreamSubscription>? _subscriptions;
@@ -167,6 +189,7 @@ class AudioController extends GetxController
     this.id = id != null ? Int64(id) : oid;
     subId = (args['subId'] as List<int>?)?.map(Int64.new).toList() ?? [oid];
     itemType = args['itemType'];
+    _syncLyricMediaKey();
     from = args['from'];
     heroTag = args['heroTag'];
     _start = args['start'];
@@ -458,6 +481,12 @@ class AudioController extends GetxController
     final stream = player!.stream;
     _subscriptions = [
       stream.position.listen((position) {
+        // 歌词功能：把原始进度分发给歌词监听器（不受整秒取整影响）
+        if (_positionListeners.isNotEmpty) {
+          for (final listener in List.of(_positionListeners)) {
+            listener(position);
+          }
+        }
         if (isDragging) return;
         final seconds = position.inSeconds;
         if (seconds != this.position.value) {
@@ -767,6 +796,7 @@ class AudioController extends GetxController
           final nextPart = parts[nextIndex];
           oid = nextPart.oid;
           this.subId = [nextPart.subId];
+          _syncLyricMediaKey();
           _queryPlayUrl().then((res) {
             if (res) {
               _videoDetailController = null;
@@ -799,6 +829,7 @@ class AudioController extends GetxController
         subId ??
         (item.subId.isNotEmpty ? item.subId : [audioItem.parts.first.subId]);
     itemType = item.itemType;
+    _syncLyricMediaKey();
     _queryPlayUrl().then((res) {
       if (res) {
         _videoDetailController = null;
@@ -887,6 +918,7 @@ class AudioController extends GetxController
     _subscriptions?.forEach((e) => e.cancel());
     _subscriptions?.clear();
     _subscriptions = null;
+    _positionListeners.clear();
     player?.dispose();
     player = null;
     animController.dispose();

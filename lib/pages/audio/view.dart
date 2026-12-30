@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' show min;
 
 import 'package:PiliPlus/common/assets.dart';
@@ -18,6 +19,9 @@ import 'package:PiliPlus/grpc/bilibili/app/listener/v1.pb.dart';
 import 'package:PiliPlus/models/common/image_preview_type.dart';
 import 'package:PiliPlus/models/common/image_type.dart';
 import 'package:PiliPlus/pages/audio/controller.dart';
+import 'package:PiliPlus/pages/audio/lyrics/calibration_sheet.dart';
+import 'package:PiliPlus/pages/audio/lyrics/controller.dart';
+import 'package:PiliPlus/pages/audio/lyrics/view.dart';
 import 'package:PiliPlus/pages/audio/volume_button.dart';
 import 'package:PiliPlus/pages/live_room/controller.dart';
 import 'package:PiliPlus/pages/setting/models/play_settings.dart'
@@ -87,7 +91,8 @@ extension _ListOrderExt on ListOrder {
   String get title => const ['无序', '正序', '倒序', '随机'][value];
 }
 
-class _AudioPageState extends State<AudioPage> {
+class _AudioPageState extends State<AudioPage>
+    with SingleTickerProviderStateMixin {
   late final _controller = Get.put(
     AudioController(),
     tag: Get.arguments['heroTag'] ?? Utils.generateRandomString(8),
@@ -96,9 +101,25 @@ class _AudioPageState extends State<AudioPage> {
   late ColorScheme colorScheme;
   late EdgeInsets padding;
 
+  // 歌词功能：顶部 Tab 控制器与歌词状态控制器，跟随听视频页销毁
+  late final TabController _tabController = TabController(
+    length: 2,
+    vsync: this,
+  );
+  late final AudioLyricsController _lyricsController;
+  StreamSubscription<bool>? _lyricsVisibleSub;
+  int _lastLyricTabIndex = 0;
+
   @override
   void initState() {
     super.initState();
+    _lyricsController = AudioLyricsController(audio: _controller)..init();
+    _tabController.addListener(_onLyricTabChanged);
+    _lyricsVisibleSub = _lyricsController.showLyricsTab.listen((visible) {
+      if (!visible && _tabController.index != 0) {
+        _tabController.index = 0;
+      }
+    });
     // 进入听视频界面时，确保关闭所有应用内小窗
     if (PipOverlayService.isInPipMode) {
       PipOverlayService.stopPip(
@@ -137,6 +158,27 @@ class _AudioPageState extends State<AudioPage> {
     colorScheme = ColorScheme.of(context);
     isPortrait = MediaQuery.isPortraitOf(context);
     padding = MediaQuery.viewPaddingOf(context);
+  }
+
+  // 歌词功能：Tab 切换时通知歌词控制器进入/离开歌词页（用于首次加载与切歌重载）
+  void _onLyricTabChanged() {
+    final currentIndex = _tabController.index;
+    if (currentIndex == _lastLyricTabIndex) return;
+    _lastLyricTabIndex = currentIndex;
+    if (currentIndex == 1) {
+      _lyricsController.onLyricsTabEntered();
+    } else {
+      _lyricsController.onListeningTabEntered();
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_lyricsVisibleSub?.cancel());
+    _tabController.removeListener(_onLyricTabChanged);
+    _tabController.dispose();
+    _lyricsController.dispose();
+    super.dispose();
   }
 
   @override
@@ -197,47 +239,104 @@ class _AudioPageState extends State<AudioPage> {
           right: 20 + padding.right,
           bottom: 30 + padding.bottom,
         ),
-        child: isPortrait
-            ? Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(child: _buildInfo(colorScheme, isPortrait)),
-                  const SizedBox(height: 25),
-                  _buildProgressBar(colorScheme),
-                  _buildDuration(colorScheme),
-                  _buildControls(),
-                ],
-              )
-            : Row(
-                spacing: 12,
-                children: [
-                  Expanded(
-                    child: _buildInfo(colorScheme, isPortrait),
-                  ),
-                  Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Obx(() {
-                          final audioItem = _controller.audioItem.value;
-                          if (audioItem != null) {
-                            return _buildActions(audioItem);
-                          }
-                          return const SizedBox.shrink();
-                        }),
-                        const SizedBox(height: 25),
-                        _buildProgressBar(colorScheme),
-                        _buildDuration(colorScheme),
-                        _buildControls(),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
+        child: _buildAudioBody(),
       ),
     );
   }
+
+  // 歌词功能：复用原听视频界面组件作为默认 Tab，底部进度与控制栏保持共用；
+  // 非 Android 或非 UGC 条目切回纯原界面，不影响其余组件。
+  Widget _buildAudioBody() {
+    return Obx(() {
+      final showLyricsTab = _lyricsController.showLyricsTab.value;
+      final tabs = _buildLyricsTabBar(colorScheme);
+      final lyricsView = AudioLyricsView(
+        key: const ValueKey('audio_lyrics_view'),
+        lyricsController: _lyricsController,
+      );
+
+      if (isPortrait) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (showLyricsTab) tabs,
+            Expanded(
+              child: showLyricsTab
+                  ? TabBarView(
+                      controller: _tabController,
+                      children: [
+                        _buildInfo(colorScheme, true),
+                        lyricsView,
+                      ],
+                    )
+                  : _buildInfo(colorScheme, isPortrait),
+            ),
+            const SizedBox(height: 25),
+            _buildProgressBar(colorScheme),
+            _buildDuration(colorScheme),
+            _buildControls(),
+          ],
+        );
+      }
+
+      return Row(
+        spacing: 12,
+        children: [
+          Expanded(
+            child: showLyricsTab
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      tabs,
+                      Expanded(
+                        child: TabBarView(
+                          controller: _tabController,
+                          children: [
+                            _buildInfo(colorScheme, false),
+                            lyricsView,
+                          ],
+                        ),
+                      ),
+                    ],
+                  )
+                : _buildInfo(colorScheme, isPortrait),
+          ),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Obx(() {
+                  final audioItem = _controller.audioItem.value;
+                  if (audioItem != null) {
+                    return _buildActions(audioItem);
+                  }
+                  return const SizedBox.shrink();
+                }),
+                const SizedBox(height: 25),
+                _buildProgressBar(colorScheme),
+                _buildDuration(colorScheme),
+                _buildControls(),
+              ],
+            ),
+          ),
+        ],
+      );
+    });
+  }
+
+  TabBar _buildLyricsTabBar(ColorScheme colorScheme) {
+    return TabBar(
+      controller: _tabController,
+      dividerHeight: 0,
+      tabs: const [
+        Tab(text: '听视频'),
+        Tab(text: '歌词'),
+      ],
+    );
+  }
+
+  String _formatLyricOffset(int ms) => '${ms > 0 ? '+' : ''}$ms ms';
 
   void _showPlaylist() {
     if (_controller.playlist case final playlist?) {
@@ -660,6 +759,40 @@ class _AudioPageState extends State<AudioPage> {
                     ),
                   ),
                 ),
+              ),
+              // 歌词功能：当前分 P 有本地 LRC 时显示歌词校准入口（仅对 LRC 生效）
+              Obx(
+                () =>
+                    _lyricsController.showLyricsTab.value &&
+                        _lyricsController.hasLocalLrc.value
+                    ? ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.tune, size: 20),
+                        title: const Text(
+                          '歌词校准',
+                          style: TextStyle(fontSize: 14),
+                        ),
+                        trailing: Text(
+                          _formatLyricOffset(
+                            _lyricsController.offsetMs.value,
+                          ),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: colorScheme.outline,
+                          ),
+                        ),
+                        onTap: () {
+                          final pageContext = this.context;
+                          Get.back();
+                          if (pageContext.mounted) {
+                            showLyricCalibrationSheet(
+                              pageContext,
+                              _lyricsController,
+                            );
+                          }
+                        },
+                      )
+                    : const SizedBox.shrink(),
               ),
               ListTile(
                 dense: true,

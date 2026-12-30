@@ -1,5 +1,40 @@
 # 功能改动记录
 
+## 2026-12-30：听视频页歌词 Tab（视频字幕 / 本地 LRC / 歌词校准）
+
+### 改动功能
+
+- 在 Android 端 UGC 听视频页（`/audio`，`AudioPage`）顶部新增「听视频 | 歌词」两栏 Tab；默认仍展示原听视频界面，点击 Tab 或向左滑进入歌词页、点击 Tab 或向右滑回到听视频页，底部进度条/时间/控制栏两页共用，AppBar 与其余组件保持不变；`itemType != 1` 的纯音频条目及非 Android 平台不显示歌词 Tab。
+- 歌词来源：本地 LRC 优先，其次视频字幕；无字幕时可在歌词页空态或来源面板导入本地 `.lrc` 文件（UTF-8 / UTF-8 BOM），支持替换、删除、在字幕轨与本地 LRC 之间手动切换；视频字幕按当前 `aid + cid` 调 `VideoHttp.playInfo` 获取字幕轨列表（未登录且无字幕时回退 `DmGrpc.dmView`），正文用 `VideoHttp.fetchSubtitleBody` 转为统一时间轴。
+- 持久化：LRC 文件存于应用支持目录 `lyrics/<cid>.lrc`（临时文件写入后改名）；歌词来源、所选字幕轨、偏移量与 LRC 文件名按 `cid`（分 P）存于 `GStorage.localCache`（键 `lyricsMeta_<cid>`，不进设置导出/重置范围）。
+- 歌词页：当前句高亮并自动滚动居中，同一时间戳多句（双语歌词）同组高亮；点击某句跳转到对应位置（本地 LRC 时叠加偏移）；手动拖动歌词列表时暂停自动跟随，3.5 秒后或点「回到当前句」恢复。
+- 右上角「更多」菜单在当前分 P 有本地 LRC 时新增「歌词校准」：底部面板提供 ±0.1s / ±0.5s 步进、-10s ~ +10s 滑块与归零，正值延后歌词、负值提前歌词，实时生效并按分 P 持久化；偏移仅作用于本地 LRC，不影响视频字幕。
+- 切歌/切分 P 以 `aid:cid:itemType` 媒体标识刷新歌词并取消旧请求防串台；`AudioController` 增加原始进度回调与媒体标识，不改动原有播放/菜单行为。
+- 文档：新增根目录 `GLOSSARY.md` 记录听视频/歌词相关领域术语。
+
+### 改动文件
+
+- `lib/models/common/lyrics/lyric_line.dart`（新增歌词行纯数据模型）
+- `lib/models/common/lyrics/lyric_source.dart`（新增歌词来源、字幕轨模型，偏好 JSON 编解码与来源解析）
+- `lib/utils/lyrics/lyric_parser.dart`（新增 LRC/字幕解析、UTF-8 BOM 解码、时间轴匹配与偏移计算）
+- `lib/utils/lyrics/lrc_storage.dart`（新增 LRC 文件与分 P 歌词偏好持久化）
+- `lib/pages/audio/lyrics/controller.dart`（新增听视频歌词状态控制器）
+- `lib/pages/audio/lyrics/view.dart`（新增歌词 Tab 视图：来源切换、导入/删除 LRC、滚动高亮）
+- `lib/pages/audio/lyrics/calibration_sheet.dart`（新增歌词校准底部面板）
+- `lib/pages/audio/controller.dart`（新增歌词媒体标识与原始进度回调）
+- `lib/pages/audio/view.dart`（听视频页接入顶部 Tab、歌词页与更多菜单歌词校准入口）
+- `test/utils/lyrics/lyric_parser_test.dart`（新增解析/匹配/来源选择单测 14 个）
+- `GLOSSARY.md`（新增领域词汇表）
+- `gongneng.md`（本记录）
+
+### 验证记录
+
+- `dart format`：本次新增/修改文件已格式化（未引入无关格式化改动）。
+- `flutter test --no-pub test/utils/lyrics/lyric_parser_test.dart`：14 个测试全部通过。
+- `flutter test --no-pub test/utils/comment_ai_block_policy_test.dart`：既有 12 个测试回归通过。
+- `dart analyze lib/pages/audio/lyrics lib/utils/lyrics lib/models/common/lyrics lib/pages/audio/controller.dart`：`No issues found!`。
+- `dart analyze lib/pages/audio/view.dart`：仅剩本地未打补丁 SDK 缺少 `MediaQuery.isPortraitOf` / `shortestSideOf` 的 5 个既有报错（均位于原有行，未新增报错）；UI 真机效果待在 CI/设备构建验证。
+
 ## 2026-12-30：评论区 AI 人格账号屏蔽（「大肥鱼」屏蔽）
 
 ### 改动功能

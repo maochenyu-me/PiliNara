@@ -1,0 +1,597 @@
+// 听视频页歌词 Tab 控制器。
+// 功能范围：Android 的 UGC 听视频（itemType == 1）使用；
+// 歌词来源本地 LRC 与视频字幕轨，按 cid（分 P）独立持久化来源与偏移；
+// 通过 AudioController 的原始进度回调实时高亮，切歌/切分 P 时取消旧请求避免串台。
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io' show Platform;
+
+import 'package:PiliPlus/grpc/dm.dart';
+import 'package:PiliPlus/http/video.dart';
+import 'package:PiliPlus/models/common/lyrics/lyric_line.dart';
+import 'package:PiliPlus/models/common/lyrics/lyric_source.dart';
+import 'package:PiliPlus/models_new/video/video_play_info/subtitle.dart';
+import 'package:PiliPlus/pages/audio/controller.dart';
+import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/extension/string_ext.dart';
+import 'package:PiliPlus/utils/lyrics/lrc_storage.dart';
+import 'package:PiliPlus/utils/lyrics/lyric_parser.dart';
+import 'package:collection/collection.dart' show IterableExtension;
+import 'package:dio/dio.dart' show CancelToken;
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
+import 'package:get/get.dart';
+
+enum LyricsLoadStatus { idle, loading, ready, empty, error }
+
+class AudioLyricsController {
+  AudioLyricsController({required this.audio});
+
+  final AudioController audio;
+
+  /// 是否显示歌词 Tab（仅 Android 且当前为 UGC 听视频，cid 有效）
+  final RxBool showLyricsTab = false.obs;
+
+  /// 当前分 P 是否存在本地 LRC（右上角「歌词校准」入口据此显示）
+  final RxBool hasLocalLrc = false.obs;
+
+  final Rx<LyricsLoadStatus> status = LyricsLoadStatus.idle.obs;
+  final RxList<LyricLine> lines = <LyricLine>[].obs;
+  final RxList<LyricSubtitleTrack> subtitleTracks = <LyricSubtitleTrack>[].obs;
+  final Rxn<LyricSubtitleTrack> selectedTrack = Rxn<LyricSubtitleTrack>();
+  final Rxn<LyricsSourceKind> currentSource = Rxn<LyricsSourceKind>();
+
+  /// 当前高亮的歌词下标（早于第一句时为 -1）
+  final RxInt activeIndex = (-1).obs;
+
+  /// 用户校准偏移（毫秒，正值延后歌词，负值提前歌词）
+  final RxInt offsetMs = 0.obs;
+
+  final RxString lrcFileName = ''.obs;
+
+  /// 歌词列表整体替换时递增，驱动歌词视图重置滚动定位
+  final RxInt lyricsRevision = 0.obs;
+
+  StreamSubscription<String>? _mediaSub;
+  bool _isLyricsTabActive = false;
+  bool _initialLoadedForCid = false;
+  int? _loadedCid;
+
+  LyricsPreferences? _prefs;
+  List<LyricLine>? _lrcLines;
+  int _lastPositionMs = 0;
+  int _loadGeneration = 0;
+  int _bodyRequestSeq = 0;
+
+  final Map<int, List<LyricSubtitleTrack>> _tracksByCid = {};
+  final Map<String, List<LyricLine>> _subtitleLinesCache = {};
+  CancelToken? _bodyCancelToken;
+
+  Timer? _offsetPersistTimer;
+  ({int cid, LyricsPreferences prefs})? _pendingOffsetSave;
+
+  bool _importingLrc = false;
+
+  void init() {
+    audio.addPositionListener(_onPosition);
+    _mediaSub = audio.lyricMediaKey.listen((_) => _onMediaChanged());
+    _loadPrefsForCurrentMedia();
+  }
+
+  void onLyricsTabEntered() {
+    _isLyricsTabActive = true;
+    if (showLyricsTab.value) {
+      unawaited(ensureLoaded());
+    }
+  }
+
+  void onListeningTabEntered() {
+    _isLyricsTabActive = false;
+  }
+
+  bool _isAndroidUgc() =>
+      Platform.isAndroid &&
+      audio.currentItemTypeForLyrics == 1 &&
+      audio.currentCidForLyrics > 0;
+
+  void _loadPrefsForCurrentMedia() {
+    if (!_isAndroidUgc()) {
+      showLyricsTab.value = false;
+      hasLocalLrc.value = false;
+      _loadedCid = null;
+      _initialLoadedForCid = false;
+      _prefs = null;
+      _lrcLines = null;
+      lines.clear();
+      return;
+    }
+
+    final cid = audio.currentCidForLyrics;
+    _loadedCid = cid;
+    showLyricsTab.value = true;
+    _prefs = LrcStorage.readPreferences(cid);
+    hasLocalLrc.value = LrcStorage.hasLrc(cid);
+    lrcFileName.value = _prefs?.lrcFileName ?? '';
+    offsetMs.value = LyricParser.clampOffsetMs(_prefs?.offsetMs ?? 0);
+    _lrcLines = null;
+    _initialLoadedForCid = false;
+  }
+
+  void _onMediaChanged() {
+    _flushPendingOffset();
+    _loadGeneration++;
+    _bodyRequestSeq++;
+    _bodyCancelToken?.cancel();
+    _bodyCancelToken = null;
+    lines.clear();
+    selectedTrack.value = null;
+    currentSource.value = null;
+    activeIndex.value = -1;
+    status.value = LyricsLoadStatus.idle;
+
+    _loadPrefsForCurrentMedia();
+
+    // 用户正停在歌词页切歌/切分 P 时，直接加载新歌词，不用先切走 Tab
+    if (_isLyricsTabActive && showLyricsTab.value) {
+      unawaited(ensureLoaded());
+    }
+  }
+
+  Future<void> ensureLoaded({bool force = false}) async {
+    if (!_isAndroidUgc()) return;
+    final cid = audio.currentCidForLyrics;
+    if (!force && _initialLoadedForCid && _loadedCid == cid) return;
+
+    final gen = _loadGeneration;
+    _loadedCid = cid;
+    _initialLoadedForCid = true;
+    if (lines.isEmpty) status.value = LyricsLoadStatus.loading;
+    _prefs ??= LrcStorage.readPreferences(cid);
+
+    if (!hasLocalLrc.value) {
+      hasLocalLrc.value = LrcStorage.hasLrc(cid);
+    }
+
+    // 本地 LRC 与字幕轨并行准备：即使字幕请求失败，有本地 LRC 也不受影响
+    final localFuture = _loadLocalLrcIfPresent(cid, gen);
+    final tracksFuture = _fetchSubtitleTracks(audio.oid.toInt(), cid, gen);
+    await localFuture;
+    final tracks = await tracksFuture;
+    if (gen != _loadGeneration || audio.currentCidForLyrics != cid) return;
+
+    subtitleTracks.assignAll(tracks);
+
+    final selection = resolveLyricSource(
+      prefs: _prefs,
+      hasLocalLrc: hasLocalLrc.value,
+      tracks: tracks,
+    );
+
+    if (selection.kind == LyricsSourceKind.lrc) {
+      await _applySource(
+        LyricsSourceKind.lrc,
+        track: null,
+        persist: false,
+      );
+      return;
+    }
+    if (selection.kind == LyricsSourceKind.subtitle &&
+        selection.track != null) {
+      await _applySource(
+        LyricsSourceKind.subtitle,
+        track: selection.track,
+        persist: false,
+      );
+      return;
+    }
+
+    currentSource.value = null;
+    lines.clear();
+    activeIndex.value = -1;
+    status.value = _tracksFetchFailedForCid.contains(cid)
+        ? LyricsLoadStatus.error
+        : LyricsLoadStatus.empty;
+    lyricsRevision.value++;
+  }
+
+  final Set<int> _tracksFetchFailedForCid = {};
+
+  Future<void> _loadLocalLrcIfPresent(int cid, int gen) async {
+    if (!LrcStorage.hasLrc(cid)) {
+      _lrcLines = null;
+      hasLocalLrc.value = false;
+      return;
+    }
+    final bytes = await LrcStorage.readLrc(cid);
+    if (gen != _loadGeneration) return;
+    final text = bytes == null ? null : LyricParser.decodeLrcUtf8(bytes);
+    final parsed = text == null
+        ? const <LyricLine>[]
+        : LyricParser.parseLrc(text);
+    if (parsed.isEmpty) {
+      _lrcLines = null;
+      hasLocalLrc.value = false;
+      return;
+    }
+    _lrcLines = parsed;
+    hasLocalLrc.value = true;
+  }
+
+  Future<List<LyricSubtitleTrack>> _fetchSubtitleTracks(
+    int aid,
+    int cid,
+    int gen,
+  ) async {
+    final cached = _tracksByCid[cid];
+    if (cached != null) {
+      _tracksFetchFailedForCid.remove(cid);
+      return cached;
+    }
+
+    List<Subtitle> subs = [];
+    var fetched = false;
+    try {
+      final res = await VideoHttp.playInfo(aid: aid.toString(), cid: cid);
+      if (res.dataOrNull case final data?) {
+        subs = data.subtitle?.subtitles ?? [];
+        fetched = true;
+      }
+    } catch (_) {}
+
+    if (gen != _loadGeneration) return const [];
+
+    // 与视频详情页一致：未登录且接口未返回字幕时回退 dmView 的字幕信息
+    if (subs.isEmpty && !Accounts.heartbeat.isLogin) {
+      try {
+        final dmRes = await DmGrpc.dmView(aid, cid);
+        if (gen != _loadGeneration) return const [];
+        if (dmRes.dataOrNull case final dm?) {
+          subs = DmGrpc.dmViewToSubtitle(dm) ?? [];
+          fetched = true;
+        }
+      } catch (_) {}
+    }
+
+    final sorted = List<Subtitle>.from(subs)..sort();
+    final mapped = <LyricSubtitleTrack>[
+      for (final s in sorted)
+        if (s.subtitleUrl case final url? when url.isNotEmpty)
+          LyricSubtitleTrack(
+            id: s.id,
+            lan: s.lan,
+            lanDoc: (s.lanDoc?.isNotEmpty == true) ? s.lanDoc! : s.lan,
+            url: url.http2https,
+          ),
+    ];
+
+    if (fetched || mapped.isNotEmpty) {
+      _tracksByCid[cid] = mapped;
+      _tracksFetchFailedForCid.remove(cid);
+    } else {
+      _tracksFetchFailedForCid.add(cid);
+    }
+    return mapped;
+  }
+
+  Future<void> _applySource(
+    LyricsSourceKind? source, {
+    LyricSubtitleTrack? track,
+    required bool persist,
+  }) async {
+    currentSource.value = source;
+    selectedTrack.value = track;
+
+    if (persist) {
+      final cid = audio.currentCidForLyrics;
+      final base =
+          _prefs ??
+          LrcStorage.readPreferences(cid) ??
+          const LyricsPreferences();
+      // 切回本地 LRC 时不传 subtitleId/Lan，让 copyWith 保留上次字幕轨方便来回切换
+      final next = source == LyricsSourceKind.subtitle
+          ? base.copyWith(
+              source: source,
+              subtitleId: track?.id,
+              subtitleLan: track?.lan,
+              offsetMs: offsetMs.value,
+            )
+          : base.copyWith(source: source, offsetMs: offsetMs.value);
+      _prefs = next;
+      _cancelOffsetTimerOnly();
+      unawaited(LrcStorage.savePreferences(cid, next));
+    }
+
+    if (source == LyricsSourceKind.lrc) {
+      final localLines = _lrcLines ?? const <LyricLine>[];
+      lines.assignAll(localLines);
+      status.value = localLines.isNotEmpty
+          ? LyricsLoadStatus.ready
+          : LyricsLoadStatus.empty;
+      lyricsRevision.value++;
+      _refreshActiveIndex(forcePositionRead: true);
+      return;
+    }
+
+    if (source == LyricsSourceKind.subtitle && track != null) {
+      await _loadSubtitleBody(track);
+      return;
+    }
+
+    lines.clear();
+    activeIndex.value = -1;
+    status.value = LyricsLoadStatus.empty;
+    lyricsRevision.value++;
+  }
+
+  Future<void> _loadSubtitleBody(LyricSubtitleTrack track) async {
+    final req = ++_bodyRequestSeq;
+    final gen = _loadGeneration;
+    final cacheKey = '${track.id ?? ''}|${track.lan}|${track.url}';
+    final cached = _subtitleLinesCache[cacheKey];
+
+    if (cached != null) {
+      lines.assignAll(cached);
+      status.value = cached.isNotEmpty
+          ? LyricsLoadStatus.ready
+          : LyricsLoadStatus.empty;
+      lyricsRevision.value++;
+      _refreshActiveIndex(forcePositionRead: true);
+      return;
+    }
+
+    _bodyCancelToken?.cancel();
+    final token = CancelToken();
+    _bodyCancelToken = token;
+    status.value = LyricsLoadStatus.loading;
+    lines.clear();
+    activeIndex.value = -1;
+
+    List<dynamic>? body;
+    try {
+      body = await VideoHttp.fetchSubtitleBody(
+        track.url,
+        cancelToken: token,
+      );
+    } catch (_) {
+      if (token.isCancelled ||
+          req != _bodyRequestSeq ||
+          gen != _loadGeneration) {
+        return;
+      }
+      status.value = LyricsLoadStatus.error;
+      return;
+    }
+
+    if (token.isCancelled ||
+        req != _bodyRequestSeq ||
+        gen != _loadGeneration ||
+        currentSource.value != LyricsSourceKind.subtitle) {
+      return;
+    }
+
+    final parsed = LyricParser.fromSubtitleBody(body);
+    _subtitleLinesCache[cacheKey] = parsed;
+    lines.assignAll(parsed);
+    status.value = parsed.isNotEmpty
+        ? LyricsLoadStatus.ready
+        : LyricsLoadStatus.empty;
+    lyricsRevision.value++;
+    _refreshActiveIndex(forcePositionRead: true);
+  }
+
+  Future<void> selectLrcSource() async {
+    if (!hasLocalLrc.value) return;
+    if (_lrcLines == null) {
+      await _loadLocalLrcIfPresent(audio.currentCidForLyrics, _loadGeneration);
+    }
+    if (!hasLocalLrc.value || _lrcLines == null) {
+      await ensureLoaded(force: true);
+      return;
+    }
+    await _applySource(LyricsSourceKind.lrc, persist: true);
+  }
+
+  Future<void> selectSubtitleTrack(LyricSubtitleTrack track) async {
+    await _applySource(LyricsSourceKind.subtitle, track: track, persist: true);
+  }
+
+  /// 导入或替换当前分 P 的本地 LRC。
+  Future<void> importLrc() async {
+    if (_importingLrc || !_isAndroidUgc()) return;
+    _importingLrc = true;
+    final targetCid = audio.currentCidForLyrics;
+    try {
+      final result = await FilePicker.pickFile(
+        type: FileType.custom,
+        // Android SAF 对 .lrc 的 MIME 映射不稳定，加上 txt 后仍由下方严格校验扩展名
+        allowedExtensions: const ['lrc', 'txt'],
+      );
+      if (result == null) return;
+      if (result.extension?.toLowerCase() != 'lrc') {
+        SmartDialog.showToast('请选择 .lrc 后缀的歌词文件');
+        return;
+      }
+
+      final bytes = await result.readAsBytes();
+      final text = LyricParser.decodeLrcUtf8(bytes);
+      if (text == null) {
+        SmartDialog.showToast('LRC 文件不是 UTF-8 编码，请转换编码后重试');
+        return;
+      }
+      final parsed = LyricParser.parseLrc(text);
+      if (parsed.isEmpty) {
+        SmartDialog.showToast('未识别到有效的 LRC 歌词时间轴');
+        return;
+      }
+
+      final saved = await LrcStorage.saveLrc(targetCid, utf8.encode(text));
+      if (!saved) {
+        SmartDialog.showToast('保存 LRC 文件失败');
+        return;
+      }
+
+      final prev = (targetCid == _loadedCid && _prefs != null)
+          ? _prefs!
+          : (LrcStorage.readPreferences(targetCid) ??
+                const LyricsPreferences());
+      final next = prev.copyWith(
+        source: LyricsSourceKind.lrc,
+        offsetMs: prev.offsetMs,
+        lrcFileName: result.name,
+      );
+      _cancelOffsetTimerOnly();
+      await LrcStorage.savePreferences(targetCid, next);
+
+      // 用户选文件期间若切了分 P，LRC 已按原分 P 保存，但不覆盖当前页面的显示状态
+      if (audio.currentCidForLyrics != targetCid) {
+        SmartDialog.showToast('已为原分 P 保存 LRC 歌词');
+        return;
+      }
+
+      _prefs = next;
+      _lrcLines = parsed;
+      hasLocalLrc.value = true;
+      lrcFileName.value = result.name;
+      await _applySource(LyricsSourceKind.lrc, persist: false);
+      SmartDialog.showToast('已导入 LRC 歌词');
+    } catch (_) {
+      SmartDialog.showToast('读取 LRC 文件失败');
+    } finally {
+      _importingLrc = false;
+    }
+  }
+
+  /// 删除当前分 P 的本地 LRC，回退到字幕（无字幕则为空态），并归零 LRC 偏移。
+  Future<void> deleteLrc() async {
+    final cid = audio.currentCidForLyrics;
+    if (cid <= 0) return;
+    await LrcStorage.deleteLrc(cid);
+    if (audio.currentCidForLyrics != cid) return;
+
+    _lrcLines = null;
+    hasLocalLrc.value = false;
+    lrcFileName.value = '';
+    _cancelOffsetTimerOnly();
+    final base = _prefs ?? const LyricsPreferences();
+    final next = base.copyWith(
+      source: subtitleTracks.isNotEmpty ? LyricsSourceKind.subtitle : null,
+      offsetMs: 0,
+      lrcFileName: null,
+    );
+    _prefs = next;
+    offsetMs.value = 0;
+    await LrcStorage.savePreferences(cid, next);
+
+    if (subtitleTracks.isNotEmpty) {
+      final savedTrack = subtitleTracks.firstWhereOrNull(
+        (t) => t.matchesSaved(
+          savedId: base.subtitleId,
+          savedLan: base.subtitleLan,
+        ),
+      );
+      await _applySource(
+        LyricsSourceKind.subtitle,
+        track: savedTrack ?? subtitleTracks.first,
+        persist: false,
+      );
+    } else {
+      currentSource.value = null;
+      lines.clear();
+      activeIndex.value = -1;
+      status.value = LyricsLoadStatus.empty;
+      lyricsRevision.value++;
+    }
+    SmartDialog.showToast('已删除本地 LRC');
+  }
+
+  void setOffsetMs(int value) {
+    final next = LyricParser.clampOffsetMs(value);
+    if (next == offsetMs.value) return;
+    offsetMs.value = next;
+    _prefs = (_prefs ?? const LyricsPreferences()).copyWith(offsetMs: next);
+    _refreshActiveIndex(forcePositionRead: true);
+
+    final cid = audio.currentCidForLyrics;
+    final snapshot = _prefs!;
+    _offsetPersistTimer?.cancel();
+    _pendingOffsetSave = (cid: cid, prefs: snapshot);
+    _offsetPersistTimer = Timer(
+      const Duration(milliseconds: 250),
+      _flushPendingOffset,
+    );
+  }
+
+  void adjustOffset(int deltaMs) => setOffsetMs(offsetMs.value + deltaMs);
+
+  void resetOffset() => setOffsetMs(0);
+
+  /// 偏移仅对本地 LRC 生效（Q7 约定），展示字幕轨时不叠加 LRC 偏移。
+  int get _effectiveOffsetMs =>
+      currentSource.value == LyricsSourceKind.lrc ? offsetMs.value : 0;
+
+  void seekToLine(LyricLine line) {
+    final targetMs = LyricParser.seekPositionForLine(
+      line.startMs,
+      _effectiveOffsetMs,
+    );
+    _lastPositionMs = targetMs;
+    _refreshActiveIndex();
+    unawaited(audio.onSeek(Duration(milliseconds: targetMs)));
+  }
+
+  void retry() {
+    final cid = audio.currentCidForLyrics;
+    if (cid <= 0) return;
+    // 重试时若本地 LRC 缺失或字幕上次失败，重新拉取对应部分
+    final forceTracks = status.value == LyricsLoadStatus.error;
+    if (forceTracks) {
+      _tracksByCid.remove(cid);
+      _tracksFetchFailedForCid.remove(cid);
+    }
+    unawaited(ensureLoaded(force: true));
+  }
+
+  void _onPosition(Duration position) {
+    _lastPositionMs = position.inMilliseconds;
+    _refreshActiveIndex();
+  }
+
+  void _refreshActiveIndex({bool forcePositionRead = false}) {
+    if (forcePositionRead && audio.player != null) {
+      _lastPositionMs = audio.player!.state.position.inMilliseconds;
+    }
+    if (lines.isEmpty) {
+      if (activeIndex.value != -1) activeIndex.value = -1;
+      return;
+    }
+    final next = LyricParser.activeIndexFor(
+      lines,
+      _lastPositionMs,
+      offsetMs: _effectiveOffsetMs,
+    );
+    if (next != activeIndex.value) activeIndex.value = next;
+  }
+
+  void _cancelOffsetTimerOnly() {
+    _offsetPersistTimer?.cancel();
+    _offsetPersistTimer = null;
+    _pendingOffsetSave = null;
+  }
+
+  void _flushPendingOffset() {
+    _offsetPersistTimer?.cancel();
+    _offsetPersistTimer = null;
+    final pending = _pendingOffsetSave;
+    _pendingOffsetSave = null;
+    if (pending != null) {
+      unawaited(LrcStorage.savePreferences(pending.cid, pending.prefs));
+    }
+  }
+
+  void dispose() {
+    _flushPendingOffset();
+    audio.removePositionListener(_onPosition);
+    unawaited(_mediaSub?.cancel());
+    _bodyCancelToken?.cancel();
+  }
+}
