@@ -1,4 +1,4 @@
-// 歌词校准面板：仅调整本地 LRC 的偏移，实时生效并按分 P 持久化。
+// 歌词校准面板：调整当前歌词来源（本地 LRC 或字幕轨）的偏移，实时生效并按分 P+来源独立持久化。
 import 'dart:math' show min;
 
 import 'package:PiliPlus/pages/audio/lyrics/controller.dart';
@@ -78,7 +78,7 @@ Future<void> showLyricCalibrationSheet(
               ),
               const SizedBox(height: 4),
               Text(
-                '仅作用于本地 LRC；正数延后歌词，负数提前歌词',
+                '${controller.calibrationSourceLabel}；正数延后歌词，负数提前歌词',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 12, color: colorScheme.outline),
               ),
@@ -113,7 +113,7 @@ Future<void> showLyricCalibrationSheet(
               ),
               const SizedBox(height: 12),
               Text(
-                '建议停在「歌词」页边听边调，上方歌词高亮会实时变化；偏移按当前分 P 保存。',
+                '建议停在「歌词」页边听边调，上方歌词高亮会实时变化；LRC 与不同字幕轨的偏移各自独立保存。',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 12, color: colorScheme.outline),
               ),

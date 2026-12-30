@@ -161,6 +161,9 @@ abstract final class SettingBoxKey {
       commentAiBlockReplyMode = 'commentAiBlockReplyMode',
       // 听视频 KTV 模式（卡拉 OK 逐字歌词高亮，仅 Android 听视频页展示）
       ktvMode = 'ktvMode',
+      // 听视频单耳模式（立体声合单声道）与音效预设（仅 Android 听视频页生效）
+      monoAudioEnabled = 'monoAudioEnabled',
+      audioDspPreset = 'audioDspPreset',
       replyMinLevel = 'replyMinLevel',
       keepUpOwnerReply = 'keepUpOwnerReply',
       keepUpTopReply = 'keepUpTopReply',

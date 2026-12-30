@@ -17,6 +17,7 @@ import 'package:PiliPlus/utils/extension/string_ext.dart';
 import 'package:PiliPlus/utils/lyrics/karaoke_policy.dart';
 import 'package:PiliPlus/utils/lyrics/lrc_storage.dart';
 import 'package:PiliPlus/utils/lyrics/lyric_parser.dart';
+import 'package:PiliPlus/utils/lyrics/subtitle_cache_store.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -59,8 +60,11 @@ class AudioLyricsController {
   /// 当前高亮的歌词下标（早于第一句时为 -1）
   final RxInt activeIndex = (-1).obs;
 
-  /// 用户校准偏移（毫秒，正值延后歌词，负值提前歌词）
+  /// 当前来源的有效校准偏移（毫秒，正值延后歌词，负值提前歌词）
   final RxInt offsetMs = 0.obs;
+
+  // 本地 LRC 偏移独立保存；字幕轨按分 P+lan 存在 localCache，互不影响
+  int _lrcOffsetMs = 0;
 
   final RxString lrcFileName = ''.obs;
 
@@ -83,7 +87,30 @@ class AudioLyricsController {
   CancelToken? _bodyCancelToken;
 
   Timer? _offsetPersistTimer;
-  ({int cid, LyricsPreferences prefs})? _pendingOffsetSave;
+  void Function()? _pendingOffsetWrite;
+
+  /// 当前来源是否可校准：本地 LRC 存在，或当前有字幕轨歌词。
+  /// 读取响应式字段，供 Obx 直接追踪。
+  bool get hasCalibratableSource {
+    if (!showLyricsTab.value) return false;
+    final kind = currentSource.value;
+    if (kind == LyricsSourceKind.lrc) return hasLocalLrc.value;
+    if (kind == LyricsSourceKind.subtitle) {
+      return selectedTrack.value != null && lines.isNotEmpty;
+    }
+    return false;
+  }
+
+  /// 校准面板当前作用来源的说明文案
+  String get calibrationSourceLabel {
+    final kind = currentSource.value;
+    if (kind == LyricsSourceKind.lrc) return '仅作用于本地 LRC';
+    if (kind == LyricsSourceKind.subtitle) {
+      final doc = selectedTrack.value?.lanDoc ?? '';
+      return '作用于当前字幕轨${doc.isEmpty ? '' : '（$doc）'}';
+    }
+    return '作用于当前歌词来源';
+  }
 
   bool _importingLrc = false;
 
@@ -173,6 +200,8 @@ class AudioLyricsController {
       _initialLoadedForCid = false;
       _prefs = null;
       _lrcLines = null;
+      _lrcOffsetMs = 0;
+      offsetMs.value = 0;
       lines.clear();
       return;
     }
@@ -183,7 +212,8 @@ class AudioLyricsController {
     _prefs = LrcStorage.readPreferences(cid);
     hasLocalLrc.value = LrcStorage.hasLrc(cid);
     lrcFileName.value = _prefs?.lrcFileName ?? '';
-    offsetMs.value = LyricParser.clampOffsetMs(_prefs?.offsetMs ?? 0);
+    _lrcOffsetMs = LyricParser.clampOffsetMs(_prefs?.offsetMs ?? 0);
+    offsetMs.value = _lrcOffsetMs;
     _lrcLines = null;
     _initialLoadedForCid = false;
   }
@@ -252,6 +282,7 @@ class AudioLyricsController {
         LyricsSourceKind.subtitle,
         track: selection.track,
         persist: false,
+        forceRefreshBody: force,
       );
       return;
     }
@@ -348,27 +379,37 @@ class AudioLyricsController {
     LyricsSourceKind? source, {
     LyricSubtitleTrack? track,
     required bool persist,
+    bool forceRefreshBody = false,
   }) async {
+    // 先落盘上一个来源尚未到延迟窗口的偏移，再切到新来源读取自己的偏移
+    _flushPendingOffset();
     currentSource.value = source;
     selectedTrack.value = track;
+    final cid = audio.currentCidForLyrics;
+    final sourceOffset = switch (source) {
+      LyricsSourceKind.lrc => _lrcOffsetMs,
+      LyricsSourceKind.subtitle when track != null => LyricParser.clampOffsetMs(
+        LrcStorage.readTrackOffset(cid, 'sub_${track.lan}'),
+      ),
+      _ => 0,
+    };
+    offsetMs.value = sourceOffset;
 
     if (persist) {
-      final cid = audio.currentCidForLyrics;
       final base =
           _prefs ??
           LrcStorage.readPreferences(cid) ??
           const LyricsPreferences();
-      // 切回本地 LRC 时不传 subtitleId/Lan，让 copyWith 保留上次字幕轨方便来回切换
+      // offsetMs 字段只存 LRC 偏移；切回本地 LRC 时不传 subtitleId/Lan 方便来回切换
       final next = source == LyricsSourceKind.subtitle
           ? base.copyWith(
               source: source,
               subtitleId: track?.id,
               subtitleLan: track?.lan,
-              offsetMs: offsetMs.value,
+              offsetMs: _lrcOffsetMs,
             )
-          : base.copyWith(source: source, offsetMs: offsetMs.value);
+          : base.copyWith(source: source, offsetMs: _lrcOffsetMs);
       _prefs = next;
-      _cancelOffsetTimerOnly();
       unawaited(LrcStorage.savePreferences(cid, next));
     }
 
@@ -384,7 +425,7 @@ class AudioLyricsController {
     }
 
     if (source == LyricsSourceKind.subtitle && track != null) {
-      await _loadSubtitleBody(track);
+      await _loadSubtitleBody(track, forceRefresh: forceRefreshBody);
       return;
     }
 
@@ -394,11 +435,15 @@ class AudioLyricsController {
     lyricsRevision.value++;
   }
 
-  Future<void> _loadSubtitleBody(LyricSubtitleTrack track) async {
+  Future<void> _loadSubtitleBody(
+    LyricSubtitleTrack track, {
+    bool forceRefresh = false,
+  }) async {
     final req = ++_bodyRequestSeq;
     final gen = _loadGeneration;
+    final cid = audio.currentCidForLyrics;
     final cacheKey = '${track.id ?? ''}|${track.lan}|${track.url}';
-    final cached = _subtitleLinesCache[cacheKey];
+    final cached = forceRefresh ? null : _subtitleLinesCache[cacheKey];
 
     if (cached != null) {
       lines.assignAll(cached);
@@ -408,6 +453,24 @@ class AudioLyricsController {
       lyricsRevision.value++;
       _refreshActiveIndex(forcePositionRead: true);
       return;
+    }
+
+    // 字幕磁盘缓存（14 天 TTL）：命中直接秒出，不显示 loading
+    if (!forceRefresh && cid > 0) {
+      final diskCached = await SubtitleCacheStore.read(cid, track.lan);
+      if (diskCached != null && diskCached.isNotEmpty) {
+        if (req != _bodyRequestSeq ||
+            gen != _loadGeneration ||
+            currentSource.value != LyricsSourceKind.subtitle) {
+          return;
+        }
+        _subtitleLinesCache[cacheKey] = diskCached;
+        lines.assignAll(diskCached);
+        status.value = LyricsLoadStatus.ready;
+        lyricsRevision.value++;
+        _refreshActiveIndex(forcePositionRead: true);
+        return;
+      }
     }
 
     _bodyCancelToken?.cancel();
@@ -442,6 +505,9 @@ class AudioLyricsController {
 
     final parsed = LyricParser.fromSubtitleBody(body);
     _subtitleLinesCache[cacheKey] = parsed;
+    if (parsed.isNotEmpty && cid > 0) {
+      unawaited(SubtitleCacheStore.write(cid, track.lan, parsed));
+    }
     lines.assignAll(parsed);
     status.value = parsed.isNotEmpty
         ? LyricsLoadStatus.ready
@@ -501,6 +567,7 @@ class AudioLyricsController {
         return;
       }
 
+      _flushPendingOffset();
       final prev = (targetCid == _loadedCid && _prefs != null)
           ? _prefs!
           : (LrcStorage.readPreferences(targetCid) ??
@@ -510,6 +577,7 @@ class AudioLyricsController {
         offsetMs: prev.offsetMs,
         lrcFileName: result.name,
       );
+      _lrcOffsetMs = prev.offsetMs;
       _cancelOffsetTimerOnly();
       await LrcStorage.savePreferences(targetCid, next);
 
@@ -539,10 +607,11 @@ class AudioLyricsController {
     await LrcStorage.deleteLrc(cid);
     if (audio.currentCidForLyrics != cid) return;
 
+    _flushPendingOffset();
     _lrcLines = null;
     hasLocalLrc.value = false;
     lrcFileName.value = '';
-    _cancelOffsetTimerOnly();
+    _lrcOffsetMs = 0;
     final base = _prefs ?? const LyricsPreferences();
     final next = base.copyWith(
       source: subtitleTracks.isNotEmpty ? LyricsSourceKind.subtitle : null,
@@ -578,27 +647,39 @@ class AudioLyricsController {
   void setOffsetMs(int value) {
     final next = LyricParser.clampOffsetMs(value);
     if (next == offsetMs.value) return;
-    offsetMs.value = next;
-    _prefs = (_prefs ?? const LyricsPreferences()).copyWith(offsetMs: next);
-    _refreshActiveIndex(forcePositionRead: true);
-
     final cid = audio.currentCidForLyrics;
-    final snapshot = _prefs!;
-    _offsetPersistTimer?.cancel();
-    _pendingOffsetSave = (cid: cid, prefs: snapshot);
-    _offsetPersistTimer = Timer(
-      const Duration(milliseconds: 250),
-      _flushPendingOffset,
-    );
+    final kind = currentSource.value;
+    if (kind == LyricsSourceKind.lrc) {
+      offsetMs.value = next;
+      _lrcOffsetMs = next;
+      _prefs = (_prefs ?? const LyricsPreferences()).copyWith(offsetMs: next);
+      final snapshot = _prefs!;
+      _scheduleOffsetWrite(
+        () => LrcStorage.savePreferences(cid, snapshot),
+      );
+    } else if (kind == LyricsSourceKind.subtitle) {
+      final track = selectedTrack.value;
+      if (track == null) return;
+      offsetMs.value = next;
+      final key = 'sub_${track.lan}';
+      // 250ms 防抖写盘（Hive put 同时更新内存）；切来源会先 flush 故立即可读
+      _scheduleOffsetWrite(
+        () => LrcStorage.saveTrackOffset(cid, key, next),
+      );
+    } else {
+      // 无来源时仅更新显示值，不写持久化
+      offsetMs.value = next;
+      return;
+    }
+    _refreshActiveIndex(forcePositionRead: true);
   }
 
   void adjustOffset(int deltaMs) => setOffsetMs(offsetMs.value + deltaMs);
 
   void resetOffset() => setOffsetMs(0);
 
-  /// 偏移仅对本地 LRC 生效（Q7 约定），展示字幕轨时不叠加 LRC 偏移。
-  int get _effectiveOffsetMs =>
-      currentSource.value == LyricsSourceKind.lrc ? offsetMs.value : 0;
+  /// 偏移随当前来源生效：本地 LRC 与各字幕轨各自保存、互不叠加。
+  int get _effectiveOffsetMs => offsetMs.value;
 
   void seekToLine(LyricLine line) {
     final targetMs = LyricParser.seekPositionForLine(
@@ -613,11 +694,15 @@ class AudioLyricsController {
   void retry() {
     final cid = audio.currentCidForLyrics;
     if (cid <= 0) return;
-    // 重试时若本地 LRC 缺失或字幕上次失败，重新拉取对应部分
+    // 重试时若本地 LRC 缺失或字幕上次失败，重新拉取对应部分并跳过磁盘缓存
     final forceTracks = status.value == LyricsLoadStatus.error;
     if (forceTracks) {
       _tracksByCid.remove(cid);
       _tracksFetchFailedForCid.remove(cid);
+    }
+    final track = selectedTrack.value;
+    if (currentSource.value == LyricsSourceKind.subtitle && track != null) {
+      _subtitleLinesCache.remove('${track.id ?? ''}|${track.lan}|${track.url}');
     }
     unawaited(ensureLoaded(force: true));
   }
@@ -656,20 +741,27 @@ class AudioLyricsController {
     if (next != activeIndex.value) activeIndex.value = next;
   }
 
+  void _scheduleOffsetWrite(void Function() write) {
+    _offsetPersistTimer?.cancel();
+    _pendingOffsetWrite = write;
+    _offsetPersistTimer = Timer(
+      const Duration(milliseconds: 250),
+      _flushPendingOffset,
+    );
+  }
+
   void _cancelOffsetTimerOnly() {
     _offsetPersistTimer?.cancel();
     _offsetPersistTimer = null;
-    _pendingOffsetSave = null;
+    _pendingOffsetWrite = null;
   }
 
   void _flushPendingOffset() {
     _offsetPersistTimer?.cancel();
     _offsetPersistTimer = null;
-    final pending = _pendingOffsetSave;
-    _pendingOffsetSave = null;
-    if (pending != null) {
-      unawaited(LrcStorage.savePreferences(pending.cid, pending.prefs));
-    }
+    final pending = _pendingOffsetWrite;
+    _pendingOffsetWrite = null;
+    pending?.call();
   }
 
   void dispose() {

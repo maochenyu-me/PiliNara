@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math' show min;
 
 import 'package:PiliPlus/common/assets.dart';
@@ -18,6 +19,7 @@ import 'package:PiliPlus/common/widgets/selection_text.dart';
 import 'package:PiliPlus/grpc/bilibili/app/listener/v1.pb.dart';
 import 'package:PiliPlus/models/common/image_preview_type.dart';
 import 'package:PiliPlus/models/common/image_type.dart';
+import 'package:PiliPlus/pages/audio/ab_loop_sheet.dart';
 import 'package:PiliPlus/pages/audio/controller.dart';
 import 'package:PiliPlus/pages/audio/lyrics/calibration_sheet.dart';
 import 'package:PiliPlus/pages/audio/lyrics/controller.dart';
@@ -33,6 +35,7 @@ import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
 import 'package:PiliPlus/services/shutdown_timer_service.dart';
 import 'package:PiliPlus/services/pip_overlay_service.dart';
 import 'package:PiliPlus/services/live_pip_overlay_service.dart';
+import 'package:PiliPlus/utils/audio/ab_loop_policy.dart';
 import 'package:PiliPlus/utils/date_utils.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/extension/num_ext.dart';
@@ -765,6 +768,62 @@ class _AudioPageState extends State<AudioPage>
                   ),
                 ),
               ),
+              // A-B 循环：以当前播放位置设置 A/B 点，循环当前曲目/分 P 的区间
+              Obx(() {
+                final state = _controller.abLoop.value;
+                return ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.repeat_one, size: 20),
+                  title: const Text(
+                    'A-B 循环',
+                    style: TextStyle(fontSize: 14),
+                  ),
+                  subtitle: Text(
+                    state.isActive
+                        ? '循环中：${AbLoopPolicy.formatSummary(state)}'
+                        : AbLoopPolicy.formatSummary(state),
+                    style: TextStyle(fontSize: 12, color: colorScheme.outline),
+                  ),
+                  trailing: state.hasAnyPoint
+                      ? TextButton(
+                          onPressed: _controller.clearAbLoop,
+                          child: const Text('清除'),
+                        )
+                      : null,
+                  onTap: () {
+                    final pageContext = this.context;
+                    Get.back();
+                    if (pageContext.mounted) {
+                      showAbLoopSheet(pageContext, _controller);
+                    }
+                  },
+                );
+              }),
+              // 单耳模式：立体声合单声道，仅 Android 听视频页实时切换 mpv 滤镜
+              if (Platform.isAndroid)
+                Obx(() {
+                  final enabled = _controller.monoAudioEnabled.value;
+                  void toggle(bool value) =>
+                      unawaited(_controller.setMonoAudioEnabled(value));
+
+                  return ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.headphones, size: 20),
+                    title: const Text(
+                      '单耳模式',
+                      style: TextStyle(fontSize: 14),
+                    ),
+                    subtitle: Text(
+                      enabled ? '立体声已合为单声道（单耳不漏音）' : '立体声合单声道，单只耳机也不漏音',
+                      style: TextStyle(fontSize: 12, color: colorScheme.outline),
+                    ),
+                    trailing: Switch(
+                      value: enabled,
+                      onChanged: toggle,
+                    ),
+                    onTap: () => toggle(!enabled),
+                  );
+                }),
               // KTV 模式：开启卡拉 OK 逐字歌词高亮；开启时关闭菜单并切到歌词 Tab，
               // 关闭时仅退出扫色、不强制切换当前 Tab
               Obx(() {
@@ -798,17 +857,22 @@ class _AudioPageState extends State<AudioPage>
                   onTap: () => toggle(!ktvEnabled),
                 );
               }),
-              // 歌词功能：当前分 P 有本地 LRC 时显示歌词校准入口（仅对 LRC 生效）
+              // 歌词校准：当前有本地 LRC 或字幕轨歌词时显示，偏移按分 P+来源独立保存
               Obx(
-                () =>
-                    _lyricsController.showLyricsTab.value &&
-                        _lyricsController.hasLocalLrc.value
+                () => _lyricsController.hasCalibratableSource
                     ? ListTile(
                         dense: true,
                         leading: const Icon(Icons.tune, size: 20),
                         title: const Text(
                           '歌词校准',
                           style: TextStyle(fontSize: 14),
+                        ),
+                        subtitle: Text(
+                          _lyricsController.calibrationSourceLabel,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: colorScheme.outline,
+                          ),
                         ),
                         trailing: Text(
                           _formatLyricOffset(

@@ -1,5 +1,34 @@
 # 功能改动记录
 
+## 2026-12-30：听视频第 1 包（单耳模式 + A-B 循环 + 字幕轨歌词校准 + 字幕缓存）
+
+### 改动功能
+
+- **A-B 循环**：听视频右上角「更多」新增「A-B 循环」项（副标题实时显示区间状态，有端点时可快捷清除），点开底部面板以当前位置「设 A / 设 B」、立即跳到 A 点试听或清除区间。规则对齐 BiliPai：最小跨度 0.5 秒；设 A 时若原 B 点跨度不足自动清 B；设 B 时若 B 在 A 前且间隔够会自动交换，设 B 成功后立即跳到 A 点开始循环；播放到 B 点自动回跳 A 点（600ms seek 冷却防重入，拖动进度条时不触发），区间靠近片尾播完时回到 A 点继续循环而不推进下一首；切歌/切分 P 自动清空。
+- **单耳模式（立体声合单声道）**：听视频右上角「更多」新增「单耳模式」开关（仅 Android 显示，默认关闭，全局记忆随设置导出/导入）。通过 mpv `af` 带 label 的 lavfi `pan` 滤镜把 `(L+R)/2` 输出到左右声道（`MonoAudio`，仿 `VolumeBoost` 队列 + `playbackRestart` 自动重挂），实时开关不重建播放器；应用失败会提示并保持原开关。
+- **字幕轨歌词校准**：原来「歌词校准」只对本地 LRC 生效；现在当前来源为字幕轨且有歌词时也会显示入口，面板按当前来源提示「仅作用于本地 LRC」或「作用于当前字幕轨（语言）」。LRC 偏移仍存 `lyricsMeta` 的 `offsetMs`，字幕轨偏移按 `cid + sub_<lan>` 独立存 `localCache`（键 `lyricsOffset_<cid>_sub_<lan>`），互不叠加，各自 250ms 防抖落盘，切来源前自动 flush。
+- **字幕歌词磁盘缓存**：字幕正文按 `cid + lan` 缓存到应用支持目录 `lyrics/subtitle_cache/`（JSON 带版本与抓取时间，14 天 TTL，临时文件原子改名，内存 LRU 16 条，文件超过 100 个时按改动时间清理）；命中时直接展示不显示 loading；「重试」会跳过节流/磁盘缓存强制重新拉取。
+- **Debug 工作流修复（前一提交已推送）**：固定 debug 签名并对齐后保留完整 APK artifact；本地 debug 密钥留存 `work/android-debug.keystore`。
+
+### 改动文件
+
+- `lib/utils/audio/ab_loop_policy.dart`（新增 A-B 循环纯策略与格式化/次数标记）
+- `lib/utils/mono_audio.dart`（新增单耳模式 mpv af 滤镜管理）
+- `lib/utils/lyrics/subtitle_cache_codec.dart`、`lib/utils/lyrics/subtitle_cache_store.dart`（新增字幕缓存编解码与磁盘存储）
+- `lib/utils/lyrics/lrc_storage.dart`（新增按来源键读写字幕轨/其他来源偏移）
+- `lib/utils/storage_key.dart`、`lib/utils/storage_pref.dart`（新增 `monoAudioEnabled`、`audioDspPreset` 键与默认读取）
+- `lib/pages/audio/controller.dart`（A-B 循环状态与 seek/completed 逻辑、单耳模式切换与初始化恢复）
+- `lib/pages/audio/lyrics/controller.dart`（LRC/字幕轨各自偏移、校准入口状态、字幕磁盘缓存读取/写入与重试强制刷新）
+- `lib/pages/audio/lyrics/calibration_sheet.dart`（校准面板按当前来源动态显示说明）
+- `lib/pages/audio/ab_loop_sheet.dart`（新增 A-B 循环设置面板）
+- `lib/pages/audio/view.dart`（更多菜单新增 A-B 循环、单耳模式；歌词校准入口支持字幕轨）
+- `test/utils/audio/pack1_policy_test.dart`（新增 A-B 循环、缓存编解码/TTL、单耳滤镜参数单测）
+
+### 验证记录
+
+- `flutter test --no-pub test/utils/audio/pack1_policy_test.dart test/utils/lyrics/lyric_parser_test.dart test/utils/comment_ai_block_policy_test.dart`：46 个全部通过。
+- 定向 `dart analyze`（新增/修改的音频与歌词文件、存储键与偏好）：`No issues found!`；`lib/pages/audio/view.dart` 仅剩既有 5 个本地未打补丁 SDK 的 `MediaQuery` 报错。
+
 ## 2026-12-30：Debug 工作流固定签名与完整 APK 产物上传
 
 ### 改动功能

@@ -983,6 +983,14 @@ abstract final class Pref {
   static bool get ktvMode =>
       _setting.get(SettingBoxKey.ktvMode, defaultValue: false);
 
+  // 听视频单耳模式（立体声合单声道）：默认关闭，仅作用于 AudioPage 的播放器
+  static bool get monoAudioEnabled =>
+      _setting.get(SettingBoxKey.monoAudioEnabled, defaultValue: false);
+
+  // 听视频音效预设存储键（默认原声直出 'off'），定义见 audio_dsp_preset.dart
+  static String get audioDspPreset =>
+      _setting.get(SettingBoxKey.audioDspPreset, defaultValue: 'off');
+
   static int get replyMinLevel =>
       _setting.get(SettingBoxKey.replyMinLevel, defaultValue: 0);
 

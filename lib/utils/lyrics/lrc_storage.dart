@@ -86,4 +86,30 @@ abstract final class LrcStorage {
       );
     } catch (_) {}
   }
+
+  // 字幕轨等非 LRC 来源的独立偏移：按 cid + sourceKey 存于 localCache，不覆盖 LRC 偏移。
+  static int readTrackOffset(int cid, String sourceKey) {
+    if (cid <= 0 || sourceKey.isEmpty) return 0;
+    try {
+      final raw = GStorage.localCache.get(
+        'lyricsOffset_${cid}_$sourceKey',
+      );
+      if (raw is num) return raw.toInt();
+    } catch (_) {}
+    return 0;
+  }
+
+  static Future<void> saveTrackOffset(
+    int cid,
+    String sourceKey,
+    int offsetMs,
+  ) async {
+    if (cid <= 0 || sourceKey.isEmpty) return;
+    try {
+      await GStorage.localCache.put(
+        'lyricsOffset_${cid}_$sourceKey',
+        offsetMs,
+      );
+    } catch (_) {}
+  }
 }

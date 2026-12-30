@@ -33,6 +33,8 @@ import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/services/shutdown_timer_service.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/android/android_helper.dart';
+import 'package:PiliPlus/utils/audio/ab_loop_policy.dart';
+import 'package:PiliPlus/utils/mono_audio.dart';
 import 'package:PiliPlus/utils/connectivity_utils.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/extension/num_ext.dart';
@@ -88,6 +90,13 @@ class AudioController extends GetxController
   // 歌词功能（KTV 模式）：播放/暂停状态回调，用于驱动扫色时钟启停
   final Set<void Function(bool)> _playingListeners = {};
 
+  // 听视频单耳模式（立体声合单声道）：全局设置，默认关闭，仅作用于本页播放器
+  late final RxBool monoAudioEnabled = Pref.monoAudioEnabled.obs;
+
+  // 听视频 A-B 循环：当前曲目/分 P 内有效，切歌/切分 P 自动清空
+  final Rx<AbLoopState> abLoop = const AbLoopState().obs;
+  int _abLoopSeekCooldownUntilMs = 0;
+
   /// 歌词功能：当前 cid（多 P 时取当前分 P 的 subId）
   int get currentCidForLyrics =>
       subId.isNotEmpty ? subId.first.toInt() : oid.toInt();
@@ -110,7 +119,76 @@ class AudioController extends GetxController
       _playingListeners.remove(listener);
 
   void _syncLyricMediaKey() {
-    lyricMediaKey.value = '${oid.toInt()}:$currentCidForLyrics:$itemType';
+    final next = '${oid.toInt()}:$currentCidForLyrics:$itemType';
+    if (next == lyricMediaKey.value) return;
+    lyricMediaKey.value = next;
+    // A-B 循环只对当前曲目/分 P 生效：切歌或切分 P 清空区间
+    if (abLoop.value.hasAnyPoint) {
+      abLoop.value = const AbLoopState();
+      _abLoopSeekCooldownUntilMs = 0;
+    }
+  }
+
+  // 听视频单耳模式：实时挂载/移除 mpv 混单声道滤镜，成功后才持久化设置
+  Future<void> setMonoAudioEnabled(bool value) async {
+    if (monoAudioEnabled.value == value) return;
+    final ok = await MonoAudio.setEnabled(player, value);
+    if (!ok) {
+      SmartDialog.showToast(
+        value ? '当前音频环境不支持单耳混音滤镜' : '关闭单耳模式失败，请重试',
+      );
+      return;
+    }
+    monoAudioEnabled.value = value;
+    GStorage.setting.put(SettingBoxKey.monoAudioEnabled, value);
+  }
+
+  ({int posMs, int durMs}) _readAbLoopPosition() {
+    final state = player?.state;
+    return (
+      posMs: state?.position.inMilliseconds ?? position.value * 1000,
+      durMs: state?.duration.inMilliseconds ?? duration.value * 1000,
+    );
+  }
+
+  // 听视频 A-B 循环：以当前位置设置 A 点（原 B 点跨度不足则清除 B）
+  void setAbLoopPointA() {
+    final (:posMs, :durMs) = _readAbLoopPosition();
+    final prev = abLoop.value;
+    final next = AbLoopPolicy.setPointA(prev, posMs, durMs);
+    abLoop.value = next;
+    _abLoopSeekCooldownUntilMs = DateTime.now().millisecondsSinceEpoch + 400;
+    final note =
+        prev.pointBMs != null && next.pointBMs == null ? '，原 B 点已清除' : '';
+    SmartDialog.showToast(
+      '已设置 A 点 ${AbLoopPolicy.formatTimeMs(next.pointAMs!)}$note',
+    );
+  }
+
+  // 听视频 A-B 循环：以当前位置设置 B 点，区间有效时立即跳到 A 点开始循环
+  void setAbLoopPointB() {
+    final (:posMs, :durMs) = _readAbLoopPosition();
+    final prev = abLoop.value;
+    final next = AbLoopPolicy.setPointB(prev, posMs, durMs);
+    if (next == prev) {
+      SmartDialog.showToast('区间太短，A、B 点至少间隔 0.5 秒');
+      return;
+    }
+    abLoop.value = next;
+    if (next.isActive) {
+      _abLoopSeekCooldownUntilMs = DateTime.now().millisecondsSinceEpoch + 800;
+      onSeek(Duration(milliseconds: next.pointAMs!));
+      SmartDialog.showToast(
+        '已开启 A-B 循环：${AbLoopPolicy.formatSummary(next)}',
+      );
+    }
+  }
+
+  void clearAbLoop() {
+    if (!abLoop.value.hasAnyPoint) return;
+    abLoop.value = const AbLoopState();
+    _abLoopSeekCooldownUntilMs = 0;
+    SmartDialog.showToast('已关闭 A-B 循环');
   }
 
   late final AnimationController animController;
@@ -469,6 +547,10 @@ class AudioController extends GetxController
           : (Pref.enableAppVolume ? 1.0 : Pref.playerVolume / 100),
     );
     _bindPlayerStreams();
+    // 播放器初始化后恢复此前保存的单耳模式滤镜
+    if (monoAudioEnabled.value) {
+      unawaited(MonoAudio.setEnabled(player, true));
+    }
   }
 
   @visibleForTesting
@@ -490,6 +572,16 @@ class AudioController extends GetxController
     final stream = player!.stream;
     _subscriptions = [
       stream.position.listen((position) {
+        // 听视频 A-B 循环：播放到 B 点回跳 A 点（拖动进度条时不触发，带 seek 冷却防重入）
+        final ab = abLoop.value;
+        if (ab.isActive && !isDragging) {
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          if (nowMs >= _abLoopSeekCooldownUntilMs &&
+              ab.shouldLoopBack(position.inMilliseconds)) {
+            _abLoopSeekCooldownUntilMs = nowMs + 600;
+            unawaited(onSeek(Duration(milliseconds: ab.pointAMs!)));
+          }
+        }
         // 歌词功能：把原始进度分发给歌词监听器（不受整秒取整影响）
         if (_positionListeners.isNotEmpty) {
           for (final listener in List.of(_positionListeners)) {
@@ -535,6 +627,23 @@ class AudioController extends GetxController
       }),
       stream.completed.listen((completed) {
         if (completed) {
+          // 听视频 A-B 循环：区间靠近片尾播完时回到 A 点继续循环，不走原本推进/结束分支
+          final ab = abLoop.value;
+          if (ab.isActive && ab.pointAMs != null) {
+            _abLoopSeekCooldownUntilMs =
+                DateTime.now().millisecondsSinceEpoch + 800;
+            final seekFuture = onSeek(Duration(milliseconds: ab.pointAMs!));
+            if (seekFuture != null) {
+              unawaited(
+                seekFuture.then((_) {
+                  if (!isClosed && abLoop.value.isActive) onPlay();
+                }),
+              );
+            } else {
+              onPlay();
+            }
+            return;
+          }
           final dur = player?.state.duration;
           if (dur != null && dur > Duration.zero) {
             _videoDetailController?.syncPositionFromAudio(dur);
